@@ -78,6 +78,7 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlanProblem
+import io.github.wellnoted.batchwise.core.recipe.PrepText
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.recipe.ResolveIssue
@@ -190,7 +191,8 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val portionable = PortionSolver.chooseBasis(resolved) != null && !drink
     val portions = if (portionable) {
         val attendees = entry?.attendees ?: party.map { Attendee(it.id) }
-        runCatching { calc.portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees), problems) }.getOrNull()
+        // The planned meal itself when there is one: a "preview" beside it would split the occasion's target between two copies of the meal.
+        runCatching { calc.portionsAt(recipe.id, date, occasionId, attendees, entry?.id, problems) }.getOrNull()
     } else null
 
     val planned = around
@@ -355,14 +357,14 @@ fun RecipeDetailScreen(
                     }
                 }
                 // The plan-quality notes (scaled by servings, nutrition in doubt) live here rather than on the shopping list.
-                val notLinked = if (m.unmatched > 0) " · ${m.unmatched} ingredient${if (m.unmatched == 1) "" else "s"} not linked" else ""
+                val notLinked = if (m.unmatched > 0) " · ${m.unmatched} ingredient${if (m.unmatched == 1) "" else "s"} not linked: ${m.resolved.warnings.filter { it.issue == ResolveIssue.UNMATCHED_FOOD }.joinToString { it.ingredient }}" else ""
                 val b = m.basis
                 when {
                     m.isDrink -> "A drink: calories are for one. Add it to a day, then count how many you had on the Day screen."
                     b == null -> "No nutrition to portion by, so it's made and bought as written for the servings planned$notLinked."
                     b.inDoubt -> "Check this recipe's ingredient links: ${b.reason}."
                     b.basis == NutritionBasis.DECLARED -> "Sized from the recipe's stated nutrition$notLinked"
-                    m.unmatched > 0 -> "Sized from its linked ingredients · ${b.reason}"
+                    m.resolved.gaps.isNotEmpty() -> "Sized from its linked ingredients · ${b.reason}"
                     else -> null
                 }?.let { line ->
                     Text(
@@ -374,12 +376,14 @@ fun RecipeDetailScreen(
                     m.recipe.prepMinutes?.let { Chip("$it min") }
                     if (m.recipe.storage.freezable) Chip("freezable")
                     m.recipe.tags.filterNot { it.startsWith("meal:") || it.startsWith(RecipeGroups.VARIANT_TAG) }.forEach { Chip(it) }
-                    m.allergens.sortedBy { it.ordinal }.forEach {
+                    // Allergens are flagged; what only a diet avoids (red meat, pork, honey) is a plain tag, so it doesn't read as an allergen.
+                    FoodTrait.allergens(m.allergens).forEach {
                         Chip(
-                            it.name.lowercase().replace('_', ' ') + if (m.allergensUnconfirmed) " (unconfirmed)" else "",
+                            "may contain " + it.label + if (m.allergensUnconfirmed) " (inferred)" else "",
                             MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer,
                         )
                     }
+                    FoodTrait.dietTags(m.allergens).forEach { Chip(it.label + if (m.allergensUnconfirmed) " (inferred)" else "") }
                 }
                 if (m.versions.isNotEmpty()) {
                     Text("Versions", style = MaterialTheme.typography.titleSmall)
@@ -438,7 +442,7 @@ fun RecipeDetailScreen(
                     }
                 }
                 if (m.allergens.isNotEmpty() && m.allergensUnconfirmed) {
-                    Text("Allergen flags are inferred from USDA food names and haven't been checked by a person.",
+                    Text("Allergen and diet flags are inferred from USDA food names and haven't been checked by a person.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 m.recipe.intro?.let {
@@ -517,6 +521,9 @@ fun RecipeDetailScreen(
                     }
                 }
                 val withPortions = m.week.filter { it.portion != null && it.parts.isNotEmpty() }
+                // A recipe made fresh lists the whole batch; set when the portions planned use only part of it.
+                val batchUse = if (m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH && withPortions.isNotEmpty())
+                    BatchPlan.of(withPortions.flatMap { it.parts }, precise).use().takeIf { it.partial } else null
                 if (withPortions.isNotEmpty()) {
                     val plan = BatchPlan.of(withPortions.flatMap { it.parts }, precise)
                     val fresh = m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
@@ -530,19 +537,46 @@ fun RecipeDetailScreen(
                         "Made fresh, so these are one day's amounts. Make it again each day it's planned.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // A recipe made fresh lists the whole batch: say plainly when these portions use only part of it, and what is left.
+                    val use = batchUse
+                    if (use != null) Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("You're cooking part of this recipe", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "The recipe makes ${AmountFormat.decimal(use.servings)} servings; these portions use about ${(use.usedFraction * 100).roundToInt()}% of it. " +
+                                    "Cook with the amounts below, not the recipe's.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                "Left over, uncooked: " + use.leftovers.joinToString("; ") { l -> Measures.format(l.left, m.resolved.lines.first { it.ingredient.name == l.name }.food, m.units) + " " + l.name } +
+                                    ". Put it back in the fridge or plan it for another meal.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
                     plan.lines.forEachIndexed { i, l ->
                         val food = m.resolved.lines[i].food
                         TickRow(i in ticked, { if (i in ticked) ticked.remove(i) else ticked.add(i) }) {
                             Column {
-                                Text((l.total?.let { Measures.format(it, food, m.units) + " " } ?: "") + l.name, style = MaterialTheme.typography.bodyLarge,
-                                    textDecoration = if (i in ticked) TextDecoration.LineThrough else null)
-                                l.prep?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                Text(
+                                    (l.total?.let { Measures.format(it, food, m.units) + (l.household?.let { h -> " ($h)" } ?: "") + " " } ?: "") + l.name,
+                                    style = MaterialTheme.typography.bodyLarge, textDecoration = if (i in ticked) TextDecoration.LineThrough else null,
+                                )
+                                // Part of a line that's poured off (a soak, a marinade) is measured and bought but not eaten.
+                                if (l.eatenFraction < 1.0) Text(
+                                    if (l.eatenFraction == 0.0) "Not eaten: poured off, not in the plate weight or the nutrients"
+                                    else "${((1 - l.eatenFraction) * 100).roundToInt()}% of this is poured off, not in the plate weight or the nutrients",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary,
+                                )
+                                // An amount in the prep note is for the whole recipe, whatever the line above says: label it so it doesn't read as this portion's.
+                                l.prep?.let { Text(if (PrepText.amountIn(it) != null) "As written, for the whole recipe: $it" else it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }
                     Text(
                         plan.portions.groupBy { it.personId }.entries.joinToString("  ·  ") { (id, pps) ->
-                            val g = pps.first().solution.rounded(precise).lines.sumOf { it.grams ?: 0.0 }
+                            // What's on the plate: what's poured off (a soak) isn't in it.
+                            val g = pps.first().solution.rounded(precise).plateGrams
                             "${m.household.person(id)?.name ?: id}: ${pps.sumOf { it.containers }} × ${Measures.weight(g, m.units)}"
                         },
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -553,17 +587,15 @@ fun RecipeDetailScreen(
                     m.recipe.ingredients.forEachIndexed { i, ing ->
                         val q = if (ing.quantity != null && ing.unit != null) Measures.format(Quantity(ing.quantity!!, ing.unit!!), m.resolved.lines[i].food, m.units) + " " else ""
                         TickRow(i in ticked, { if (i in ticked) ticked.remove(i) else ticked.add(i) }) {
-                            Text("$q${ing.name}${ing.prep?.let { ", $it" } ?: ""}" + if (ing.foodId == null) "  (unmatched)" else "",
+                            Text("$q${ing.measure?.let { "(${it.scaled(1.0)}) " } ?: ""}${ing.name}${ing.prep?.let { ", $it" } ?: ""}" + if (ing.foodId == null) "  (unmatched)" else "",
                                 style = MaterialTheme.typography.bodyLarge, textDecoration = if (i in ticked) TextDecoration.LineThrough else null)
                         }
                     }
                 }
-                if (m.portionable && (m.unmatched > 0 || m.unconvertible > 0)) {
+                if (m.portionable && m.resolved.gaps.isNotEmpty()) {
+                    // Names each line, so it can be fixed: "Salt: its food (usda:321505) reports no calories".
                     Text(
-                        listOfNotNull(
-                            if (m.unmatched > 0) "${m.unmatched} unmatched" else null,
-                            if (m.unconvertible > 0) "${m.unconvertible} with a unit the food can't convert" else null,
-                        ).joinToString(" and ") + " ingredient line(s) don't count toward nutrition or scale.",
+                        "These ingredients don't count toward nutrition or scale: " + m.resolved.gaps.joinToString("; ") { it.describe() } + ".",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary,
                     )
                     TextButton(onClick = onReview) { Text("Review matches") }
@@ -588,6 +620,13 @@ fun RecipeDetailScreen(
                     }
                     HorizontalDivider()
                     Text("Steps", style = MaterialTheme.typography.titleLarge)
+                    batchUse?.let { use ->
+                        Text(
+                            "This cook uses only part of the batch (about ${(use.usedFraction * 100).roundToInt()}% of ${AmountFormat.decimal(use.servings)} servings): " +
+                                "use the amounts in the ingredient list above, and leave the rest uncooked.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     androidx.compose.material3.Button(onClick = onCook, Modifier.fillMaxWidth()) { Text("Start cooking") }
                     Text("Tap a step to cross it off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     m.recipe.steps.indices.forEach { StepRow(it) }
@@ -756,8 +795,8 @@ private fun PortionView(p: AttendeePortion, precise: Boolean, m: DetailModel) {
         MacroBar("Fat", n.fatG, target.fatG, "g", MaterialTheme.colorScheme.tertiary)
         r.lines.forEachIndexed { i, l ->
             Row(Modifier.fillMaxWidth()) {
-                Text(l.quantity?.let { lineAmount(it, l.grams, precise, m.resolved.lines[i].food, m.units) } ?: "—", Modifier.weight(0.42f), style = MaterialTheme.typography.bodyMedium)
-                Text(l.name + (l.prep?.let { ", $it" } ?: ""), Modifier.weight(0.58f), style = MaterialTheme.typography.bodyMedium)
+                Text((l.quantity?.let { lineAmount(it, l.grams, precise, m.resolved.lines[i].food, m.units) } ?: "—") + (l.household?.let { " ($it)" } ?: ""), Modifier.weight(0.42f), style = MaterialTheme.typography.bodyMedium)
+                Text(l.name + (l.prep?.let { ", $it" } ?: "") + (if (l.eatenFraction == 0.0) " (not eaten)" else ""), Modifier.weight(0.58f), style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -892,7 +931,10 @@ private fun NutrientGrid(p: AttendeePortion, precise: Boolean) {
             }
         }
         if (n.missing.isNotEmpty()) {
-            Text("Some foods don't report " + n.missing.joinToString { it.name.lowercase().replace('_', ' ') } + ", so those are at least the values shown.",
+            // Which foods, so the gap can be fixed: "Salt (calories, protein, fat, carbs)".
+            val who = p.solution.resolved.lines.filter { l -> (l.gramsPerServing ?: 0.0) > 0 && l.food?.per100g?.missing?.isNotEmpty() == true }
+                .joinToString("; ") { l -> l.ingredient.name + " (" + l.food?.per100g?.missing.orEmpty().sortedBy { it.ordinal }.joinToString { it.name.lowercase().replace('_', ' ') } + ")" }
+            Text("Not reported by " + who.ifEmpty { "some foods" } + ", so " + n.missing.joinToString { it.name.lowercase().replace('_', ' ') } + " are at least the values shown.",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

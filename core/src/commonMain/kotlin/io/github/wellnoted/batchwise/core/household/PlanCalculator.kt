@@ -149,6 +149,25 @@ class PlanCalculator(
     fun targetFor(entry: PlanEntry, personId: String): MacroTarget? =
         targetFor(personId, entry.date, entry.occasionId)?.let { t -> mealFraction(entry, personId).let { f -> if (f == 1.0) t else t * f } }
 
+    /**
+     * The portions to show for [recipeId] at [occasionId] on [date] for [attendees],
+     * for a screen that isn't looking at a plan entry of its own. When the plan
+     * already has that recipe at that occasion (or [entryId] names it), that
+     * entry is the one being sized: sizing a throwaway copy beside it would count
+     * the meal twice and give each person half of the occasion's target. Without
+     * one, the recipe is sized as a meal that would be added to the occasion.
+     */
+    fun portionsAt(
+        recipeId: String, date: IsoDate, occasionId: String, attendees: List<Attendee>,
+        entryId: String? = null, problems: MutableList<PlanProblem> = mutableListOf(),
+    ): EntryPortions? {
+        val planned = plan.firstOrNull { it.id == entryId }
+            ?: plan.firstOrNull { it.date == date && it.occasionId == occasionId && (it.source as? MealSource.FromRecipe)?.recipeId == recipeId }
+        val entry = planned?.copy(attendees = attendees)
+            ?: PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipeId), attendees)
+        return portions(entry, problems)
+    }
+
     fun portions(entry: PlanEntry, problems: MutableList<PlanProblem> = mutableListOf()): EntryPortions? {
         val source = entry.source as? MealSource.FromRecipe ?: return null
         val recipe = recipes(source.recipeId) ?: run {
