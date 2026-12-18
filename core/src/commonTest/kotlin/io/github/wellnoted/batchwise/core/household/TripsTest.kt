@@ -189,7 +189,9 @@ class TripsTest {
         assertEquals(EnergyEstimator.tdee(body), saved.dailyKcal(), 0.001)
         assertTrue(saved.dailyKcal() in 1500.0..2600.0, "a plausible day: ${saved.dailyKcal()}")
         // Another Mariah gets her own id.
-        assertEquals("mariah-2", Trips.namedGuest(s.h, trip, "Mariah", body).id)
+        assertEquals("mariah-2", Trips.namedGuest(s.h, trip, "Mariah", body, sameNameIsSomeoneElse = true).id)
+        val refused = kotlin.test.assertFailsWith<IllegalArgumentException> { Trips.namedGuest(s.h, trip, "mariah ", body) }
+        assertTrue("already a" in refused.message!! && "mariah" in refused.message!!, refused.message)
     }
 
     @Test

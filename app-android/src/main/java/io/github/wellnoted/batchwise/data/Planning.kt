@@ -273,7 +273,7 @@ object Planning {
         }.getOrNull()?.portions?.firstOrNull() ?: return null
         val rounded = portion.solution.rounded()
         val lines = rounded.lines.mapIndexed { i, l ->
-            val kcal = l.grams?.let { g -> portion.solution.resolved.lines[i].food?.nutrientsFor(g)?.kcal } ?: 0.0
+            val kcal = l.grams?.let { g -> portion.solution.resolved.lines[i].eatenNutrients(g).kcal } ?: 0.0
             PortionLine(PortionAmounts.key(i), l.name, l.quantity, me.amounts[PortionAmounts.key(i)], kcal)
         }
         return PortionLines(lines, rounded.nutrients.kcal)

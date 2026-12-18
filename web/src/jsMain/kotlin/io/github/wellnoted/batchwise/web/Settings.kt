@@ -209,6 +209,10 @@ class SettingsModel(private val api: BatchWiseApi) {
 
     suspend fun savePerson(d: PersonDraft): Boolean {
         val h = household ?: return false
+        // Two people with one name can't be told apart in a plan: a new person with a name someone has needs a yes.
+        if (d.id == null) h.nameClashMessage(d.name)?.let { clash ->
+            if (!kotlinx.browser.window.confirm("$clash\n\nAdd them as someone else anyway?")) return false
+        }
         return submit(if (d.id == null) "Add ${d.name.trim()}" else "Edit ${d.name.trim()}", d.changes(h))
     }
 

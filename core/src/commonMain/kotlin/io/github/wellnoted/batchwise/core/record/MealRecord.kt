@@ -417,7 +417,7 @@ object MealRecords {
                 val line = r.lines[i]
                 val counted = !declared && l.food != null && line.grams != null
                 ingredient(line.name, line.quantity, line.grams, l.food?.id, l.food?.name, PortionAmounts.key(i) in a.amounts && line.quantity == a.amounts[PortionAmounts.key(i)],
-                    counted, if (counted) l.food!!.nutrientsFor(line.grams!!) else null)
+                    counted, if (counted) l.eatenNutrients(line.grams!!) else null)
             }
             nutrients = r.nutrients
             basis = if (declared) "recipe_label" else "ingredients"
@@ -432,9 +432,9 @@ object MealRecords {
                 val q = own ?: l.ingredient.quantity?.let { qty -> l.ingredient.unit?.let { Quantity(qty * factor, it) } }
                 val g = q?.let { l.food?.grams(it) }
                 val counted = l.food != null && g != null
-                ingredient(l.ingredient.name, q, g, l.food?.id, l.food?.name, own != null, counted, if (counted) l.food!!.nutrientsFor(g!!) else null)
+                ingredient(l.ingredient.name, q, g, l.food?.id, l.food?.name, own != null, counted, if (counted) l.eatenNutrients(g!!) else null)
             }
-            nutrients = Nutrients.sum(ingredients.mapIndexedNotNull { i, ing -> if (ing.nutritionCounted) resolved.lines[i].food!!.nutrientsFor(ing.weight!!.value) else null })
+            nutrients = Nutrients.sum(ingredients.mapIndexedNotNull { i, ing -> if (ing.nutritionCounted) resolved.lines[i].eatenNutrients(ing.weight!!.value) else null })
             basis = if (ingredients.any { it.nutritionCounted }) "ingredients" else "unknown"
         }
         val uncounted = ingredients.filter { !it.nutritionCounted && it.amount != null && basis == "ingredients" }

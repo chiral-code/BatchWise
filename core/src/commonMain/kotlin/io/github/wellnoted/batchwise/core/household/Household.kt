@@ -363,6 +363,20 @@ data class Household(
     fun person(id: String) = people.firstOrNull { it.id == id }
 
     /**
+     * Someone already called [name] (ignoring case and extra spaces), other than [exceptId]. Two people with one name
+     * can't be told apart in a plan or a portion list, so adding one is refused until the caller says they're someone else.
+     */
+    fun personNamed(name: String, exceptId: String? = null): Person? {
+        val wanted = name.trim().replace(Regex("\\s+"), " ")
+        return people.firstOrNull { it.id != exceptId && it.name.trim().replace(Regex("\\s+"), " ").equals(wanted, ignoreCase = true) }
+    }
+
+    /** The sentence that says why [name] can't be added as new, and what to do instead; null when nobody has that name. */
+    fun nameClashMessage(name: String): String? = personNamed(name)?.let { p ->
+        "There is already a ${p.kind.name.lowercase()} named '${p.name}' (id ${p.id}). Use that person; or, if this is someone else, give them a name that tells them apart (like '${name.trim()} B') or confirm they are a different person."
+    }
+
+    /**
      * Every store the household uses: [stores], plus any store id a routing
      * rule, product or the default names without a listed store (named from
      * its id). Doesn't include the "home" pseudo-store.

@@ -67,7 +67,9 @@ personal data and move through sync, not shared files.
       "foodId": "usda:172420",   // null until matched to a food
       "quantity": 2,             // null means unmeasured ("to taste")
       "unit": "CUP",
-      "prep": "rinsed",
+      "prep": "rinsed",          // preparation only ("thinly sliced"), never an amount: an amount here is for the whole recipe and doesn't scale
+      "measure": { "count": 2, "unit": "large onion" },  // optional: the amount as people count it, for the whole recipe; scales with the portion and shows beside the weight
+      "eatenFraction": 0.5,      // optional, default 1: the part that ends up on the plate (0 for a soak or marinade poured off); the rest is still bought and measured, but isn't in the plate weight or the nutrients
       "role": "CARB",            // PROTEIN | CARB | FAT | VEG | FLAVOR | FIXED
       "bounds": null,            // optional { "min": 0.5, "max": 2 }, relative to the dish's scale
       "optional": false,
@@ -126,6 +128,8 @@ personal data and move through sync, not shared files.
 | Other animal products | `DAIRY`, `EGG`, `HONEY` |
 | Common allergens | `GLUTEN`, `WHEAT`, `TREE_NUT`, `PEANUT`, `SOY`, `SESAME` |
 | Other | `ALCOHOL` |
+
+Only `FISH`, `SHELLFISH`, `DAIRY`, `EGG`, `GLUTEN`, `WHEAT`, `TREE_NUT`, `PEANUT`, `SOY` and `SESAME` are allergens. `RED_MEAT`, `PORK`, `POULTRY`, `OTHER_ANIMAL`, `HONEY` and `ALCOHOL` are diet tags (what vegetarian, pescatarian, halal or no-alcohol diets avoid): apps and tools show them apart from allergens, and traits inferred from a name are marked as inferred until a person checks them.
 
 ## Macro profile
 

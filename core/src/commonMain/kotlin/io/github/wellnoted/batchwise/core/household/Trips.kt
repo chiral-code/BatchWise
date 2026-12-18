@@ -166,9 +166,12 @@ object Trips {
         body: Body,
         restrictions: List<io.github.wellnoted.batchwise.core.food.Restriction> = emptyList(),
         child: Boolean = false,
+        /** True when the caller confirmed this is a different person from the one already called that. */
+        sameNameIsSomeoneElse: Boolean = false,
     ): Person {
         val clean = name.trim()
         require(clean.isNotEmpty()) { "a guest needs a name" }
+        if (!sameNameIsSomeoneElse) h.nameClashMessage(clean)?.let { throw IllegalArgumentException(it) }
         return Person(
             freePersonId(h, clean.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "guest" }),
             clean, PersonKind.FRIEND, body = body, restrictions = restrictions, child = child, tripId = tripId,
