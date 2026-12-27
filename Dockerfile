@@ -2,7 +2,14 @@
 FROM eclipse-temurin:17-jdk AS build
 WORKDIR /src
 COPY . .
-RUN ./gradlew :server:installDist --no-daemon -q
+# The wrapper gives up after 10 seconds of silence, too short for a slow connection: wait longer and try three times.
+RUN sed -i 's/^networkTimeout=.*/networkTimeout=300000/' gradle/wrapper/gradle-wrapper.properties
+RUN for i in 1 2 3; do \
+        ./gradlew :server:installDist --no-daemon -q \
+            -Dorg.gradle.internal.http.socketTimeout=300000 \
+            -Dorg.gradle.internal.http.connectionTimeout=300000 && exit 0; \
+        sleep 15; \
+    done; exit 1
 
 FROM eclipse-temurin:17-jre
 RUN useradd --system --uid 10001 batchwise && mkdir /data && chown batchwise /data
