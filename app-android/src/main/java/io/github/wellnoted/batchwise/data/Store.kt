@@ -17,6 +17,7 @@ import io.github.wellnoted.batchwise.core.matching.Candidate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.core.state.EatenMark
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
@@ -711,6 +712,16 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     /** How many of each drink in the range each person had. */
     fun drinkCounts(from: IsoDate, to: IsoDate): List<DrinkCount> =
         q.drinkCountsBetween(from, to).executeAsList().map { DrinkCount(it.drink_id, it.person_id, it.count) }
+
+    /** Takes someone out of the household and off what's planned from [today] on, as one change ([PeopleChanges.remove]). */
+    fun removePerson(personId: String, today: IsoDate): Long? = atomically {
+        val h = household() ?: throw IllegalArgumentException("there's no household yet")
+        val name = h.person(personId)?.name ?: personId
+        commit("Remove $name", PeopleChanges.remove(
+            h, personId, today, planEntries(today, LAST_DAY), plannedDrinks(today, LAST_DAY), eaten(today, LAST_DAY),
+            drinkCounts(today, LAST_DAY).filter { it.count > 0 }.map { it.drinkId to it.personId }.toSet(),
+        ))
+    }
 
     /**
      * Records how many of a planned drink [personId] had, as a logged change that syncs and can be undone.
