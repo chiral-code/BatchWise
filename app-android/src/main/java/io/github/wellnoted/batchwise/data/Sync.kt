@@ -39,6 +39,8 @@ interface SyncTransport {
     fun get(path: String): String
     fun post(path: String, body: String): String
 
+    fun delete(path: String): String = throw UnsupportedOperationException("this transport can't delete")
+
     /** The raw bytes of [path], e.g. a recipe photo. */
     fun getBytes(path: String): ByteArray = throw UnsupportedOperationException("this transport can't download files")
 
@@ -83,6 +85,7 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
 
     override fun get(path: String) = request("GET", path, null).toString(Charsets.UTF_8)
     override fun post(path: String, body: String) = request("POST", path, body).toString(Charsets.UTF_8)
+    override fun delete(path: String) = request("DELETE", path, null).toString(Charsets.UTF_8)
     override fun getBytes(path: String) = request("GET", path, null, "image/*,*/*", MAX_DOWNLOAD_BYTES)
     override fun putBytes(path: String, contentType: String, body: ByteArray) =
         exchange("PUT", path, Body(body), "application/json", contentType).toString(Charsets.UTF_8)
@@ -226,6 +229,12 @@ class SyncClient(
         } else report
     }
 
+    /** Just the household's records, both ways: quick enough to run every few seconds while people shop from the same list. */
+    fun syncRecords(now: () -> String = { java.time.Instant.now().toString() }): SyncReport = syncOnce(now)
+
+    /** Tells the server to forget this phone's token. */
+    fun signOut() { transport.delete("/devices/$deviceId") }
+
     /**
      * Uploads the recipe photos that exist only on this phone (picked or taken here, imported
      * from another app, or from a chat) to the server and points the recipes at them, so every
@@ -340,14 +349,14 @@ class SyncClient(
         store.setMeta(META_WARNINGS, AppJson.encodeToString(ListSerializer(String.serializer()), health.warnings))
     }
 
-    /** One sync at a time in this app: two that overlap would both send the same edits, and count them twice. */
-    private fun syncOnce(now: () -> String): SyncReport = synchronized(ONE_AT_A_TIME) { exchange(now) }
+    /** One sync of a household at a time: two that overlap would both send the same edits, and count them twice. */
+    private fun syncOnce(now: () -> String): SyncReport = synchronized(store.syncing) { exchange(now) }
 
     private fun exchange(now: () -> String): SyncReport {
         var lastSeq = store.meta(META_LAST_SEQ)?.toLongOrNull()
         val takeSnapshot = lastSeq == null && store.isEmpty()
-        // Eaten marks from before they synced go up with this push, unless the server's state replaces this phone's.
-        if (!takeSnapshot) store.shareLocalEaten()
+        // Eaten marks and check-offs from before they synced go up with this push, unless the server's state replaces this phone's.
+        if (!takeSnapshot) { store.shareLocalEaten(); store.shareLocalChecks() }
         if (takeSnapshot) {
             val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
             store.atomically {
@@ -744,7 +753,6 @@ class SyncClient(
         const val META_GIVE_BACK = "sync_give_back_photos"
         private const val META_HELD_SINCE = "sync_held_since"
         private val HELD_SINCE = kotlinx.serialization.builtins.MapSerializer(Long.serializer(), Long.serializer())
-        private val ONE_AT_A_TIME = Any()
         const val META_REPORT = "sync_last_report"
         const val META_WARNINGS = "sync_server_warnings"
         const val META_PHOTOS_CHECKED = "sync_photos_checked"
@@ -813,10 +821,10 @@ class SyncClient(
         fun deviceId(store: Store): String = store.meta(META_DEVICE) ?: ("phone-" + UUID.randomUUID().toString().take(8)).also { store.setMeta(META_DEVICE, it) }
 
         /** A client for the configured server, or null when sync isn't set up. */
-        fun configured(store: Store, readTimeoutMs: Int = 120_000): SyncClient? {
+        fun configured(store: Store, readTimeoutMs: Int = 120_000, imagesDir: File? = defaultImagesDir): SyncClient? {
             val url = store.meta(META_URL)?.takeIf { it.isNotBlank() } ?: return null
             val token = store.meta(META_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
-            return SyncClient(store, HttpTransport(url, token, readTimeoutMs), deviceId(store))
+            return SyncClient(store, HttpTransport(url, token, readTimeoutMs), deviceId(store), imagesDir)
         }
     }
 }
