@@ -264,8 +264,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                     if (r.ingredients.any { it.foodId == null && IngredientMatcher.normalizeName(it.name) == key }) recipes[r.id] = r
                 }
             }
-            is Change.AddSubstitutionFeedback, is Change.RemoveSubstitutionFeedback ->
-                throw UnsupportedOperationException("substitution feedback isn't stored on the device yet")
+            // Ratings of substitutions aren't kept on the phone: the planner that uses them is on the server. They still
+            // arrive with a sync, and one that threw here would stop every sync after it.
+            is Change.AddSubstitutionFeedback, is Change.RemoveSubstitutionFeedback -> Unit
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
             is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
             is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetTimeZone, is Change.SetAutoApprove, is Change.SetHomemadeBeans, is Change.SetAppliance, is Change.SetInstantPotBeans,
