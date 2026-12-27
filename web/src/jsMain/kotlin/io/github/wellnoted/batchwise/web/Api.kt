@@ -1,5 +1,8 @@
 package io.github.wellnoted.batchwise.web
 
+import io.github.wellnoted.batchwise.core.backup.BackupEntry
+import io.github.wellnoted.batchwise.core.backup.BackupOffer
+import io.github.wellnoted.batchwise.core.backup.RestoreDone
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -138,18 +141,13 @@ class BatchWiseApi(private val transport: Transport) {
 
     suspend fun processes(): List<ProcessView> = get("/api/processes", ListSerializer(ProcessView.serializer()))
 
-    suspend fun purchases(items: List<io.github.wellnoted.batchwise.core.inventory.Purchase>) {
-        send("POST", "/api/inventory/purchases", WebJson.encodeToString(PurchasesBody.serializer(), PurchasesBody(items)), JsonObject.serializer())
-    }
+    suspend fun purchases(items: List<io.github.wellnoted.batchwise.core.inventory.Purchase>): JsonElement =
+        send("POST", "/api/inventory/purchases", WebJson.encodeToString(PurchasesBody.serializer(), PurchasesBody(items)), JsonElement.serializer())
 
-    /** A write whose answer is a submit result the caller doesn't need. */
-    suspend fun post(path: String, body: String) {
-        send("POST", path, body, kotlinx.serialization.json.JsonElement.serializer())
-    }
+    /** A write. Its answer says what it became in the history, for Undo ([LastAction]). */
+    suspend fun post(path: String, body: String): JsonElement = send("POST", path, body, JsonElement.serializer())
 
-    suspend fun delete(path: String) {
-        send("DELETE", path, null, kotlinx.serialization.json.JsonElement.serializer())
-    }
+    suspend fun delete(path: String): JsonElement = send("DELETE", path, null, JsonElement.serializer())
 
     suspend fun removeRecipePhoto(id: String) {
         send("DELETE", "/api/recipes/${enc(id)}/photo", null, JsonObject.serializer())
@@ -207,6 +205,14 @@ class BatchWiseApi(private val transport: Transport) {
     /** Runs one of the server's tools (the ones agents use over MCP) and returns its result. */
     suspend fun tool(name: String, arguments: JsonObject): JsonElement =
         send("POST", "/api/tools/${enc(name)}", WebJson.encodeToString(JsonObject.serializer(), arguments), JsonObject.serializer())["result"] ?: JsonNull
+
+    /** The copies the server keeps, newest first. */
+    suspend fun backups(): List<BackupEntry> = get("/api/backups", ListSerializer(BackupEntry.serializer()))
+
+    /** What's in one of them, and what restoring it would do. */
+    suspend fun backupOffer(id: String): BackupOffer = get("/api/backups/${enc(id)}/preview", BackupOffer.serializer())
+
+    suspend fun restoreBackup(id: String): RestoreDone = send("POST", "/api/backups/${enc(id)}/restore", "{}", RestoreDone.serializer())
 
     private suspend fun <T> get(path: String, serializer: KSerializer<T>): T = send("GET", path, null, serializer)
 

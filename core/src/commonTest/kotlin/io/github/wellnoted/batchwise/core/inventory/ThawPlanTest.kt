@@ -141,14 +141,14 @@ class ThawPlanTest {
     fun theFridgeGoesFirstAndEarlierMealsTakeTheirShare() {
         val fresh = InventoryItem("fresh", "Chicken thighs", thighs.id, Quantity(1.0, MeasureUnit.ITEM), StorageLocation.FRIDGE, unitSize = Quantity(500.0, MeasureUnit.G), added = "2026-10-25")
         // Tuesday's 600 g: 500 g from the fridge, so one pack from the freezer. Friday's takes the other two.
-        val s = snapshot(listOf(fresh, frozenThighs), listOf(dinner("tue", "2026-10-27", "traybake"), dinner("fri", "2026-10-30", "traybake")))
+        val s = snapshot(listOf(fresh, frozenThighs), listOf(dinner("tue", "2026-10-27", "traybake").copy(cookOn = "2026-10-27"), dinner("fri", "2026-10-30", "traybake").copy(cookOn = "2026-10-30")))
         val steps = ThawPlan.forRange("2026-10-26", "2026-11-01", s, catalog, "2026-10-26T09:00").steps
         // Thawed chicken keeps two days, so Friday's is its own thaw, on Thursday evening.
         assertEquals(listOf(1.0, 2.0), steps.map { it.count })
         assertEquals(listOf("2026-10-26T20:00", "2026-10-29T20:00"), steps.map { it.moveBy })
 
         // Meals between today and the range still take their share; a range starting Friday sees what's left.
-        val fridayOnly = ThawPlan.forRange("2026-10-30", "2026-10-30", snapshot(listOf(frozenThighs), listOf(dinner("tue", "2026-10-27", "traybake"), dinner("fri", "2026-10-30", "traybake"))), catalog, "2026-10-26T09:00").steps.single()
+        val fridayOnly = ThawPlan.forRange("2026-10-30", "2026-10-30", snapshot(listOf(frozenThighs), listOf(dinner("tue", "2026-10-27", "traybake").copy(cookOn = "2026-10-27"), dinner("fri", "2026-10-30", "traybake").copy(cookOn = "2026-10-30"))), catalog, "2026-10-26T09:00").steps.single()
         assertEquals(1.0, fridayOnly.count) // Tuesday takes 2 packs; Friday needs 2 but only 1 is left
         assertEquals(listOf("fri"), fridayOnly.meals.map { it.entryId })
 
@@ -208,5 +208,45 @@ class ThawPlanTest {
         assertEquals(plan, Json.decodeFromString(ThawSchedule.serializer(), json))
         assertTrue(json.contains("\"moveBy\":\"2026-10-26T20:00\""), json)
         assertEquals(ThawPlan.parse("2026-10-26T09:00"), ThawPlan.parse("2026-10-26T09:00:00"))
+    }
+
+    /** [frozenThighs] in packs of one 600 g portion. */
+    private fun packs(n: Double) = frozenThighs.copy(quantity = Quantity(n, MeasureUnit.ITEM), unitSize = Quantity(600.0, MeasureUnit.G))
+
+    @Test
+    fun aBatchWithGapsIsThawedForTheDayItsCooked() {
+        val batch = listOf("2026-10-27", "2026-10-29", "2026-10-31").map { dinner(it, it, "traybake").copy(cookOn = "2026-10-27") }
+        val step = ThawPlan.forRange("2026-10-26", "2026-11-01", snapshot(listOf(packs(3.0)), batch), catalog, "2026-10-26T09:00").steps.single()
+        assertEquals("all 3", step.amount)
+        assertEquals("2026-10-26T20:00", step.moveBy)
+        assertEquals(batch.map { it.id }, step.meals.map { it.entryId })
+        // Asked only about the next two days, the whole batch still has to come out for Tuesday's cook.
+        assertEquals("all 3", ThawPlan.forRange("2026-10-26", "2026-10-28", snapshot(listOf(packs(3.0)), batch), catalog, "2026-10-26T09:00").steps.single().amount)
+    }
+
+    @Test
+    fun batchesBackToBackAreEachThawedForTheirOwnCook() {
+        val first = listOf("2026-10-27", "2026-10-28", "2026-10-29").map { dinner(it, it, "traybake").copy(cookOn = "2026-10-27") }
+        val second = listOf("2026-10-30", "2026-10-31", "2026-11-01").map { dinner(it, it, "traybake").copy(cookOn = "2026-10-30") }
+        val steps = ThawPlan.forRange("2026-10-26", "2026-11-01", snapshot(listOf(packs(6.0)), first + second), catalog, "2026-10-26T09:00").steps
+        assertEquals(listOf("2026-10-26T20:00", "2026-10-29T20:00"), steps.map { it.moveBy })
+        assertEquals(listOf(3.0, 3.0), steps.map { it.count })
+    }
+
+    @Test
+    fun aLateBatchIsThawedForItsNextMeal() {
+        val batch = listOf("2026-10-25", "2026-10-28", "2026-10-29").map { dinner(it, it, "traybake").copy(cookOn = "2026-10-25") }
+        val step = ThawPlan.forRange("2026-10-26", "2026-11-01", snapshot(listOf(packs(3.0)), batch), catalog, "2026-10-26T09:00").steps.single()
+        assertEquals("2 of 3", step.amount)
+        assertEquals("2026-10-27T20:00", step.moveBy)
+    }
+
+    @Test
+    fun meatInTheFridgeDoesntCoverACookAfterItsUseBy() {
+        val fridge = packs(1.0).copy(id = "fresh", location = StorageLocation.FRIDGE, added = "2026-10-26")
+        fun steps(day: String) = ThawPlan.forRange("2026-10-26", "2026-11-01", snapshot(listOf(packs(1.0), fridge), listOf(dinner("e", day, "traybake"))), catalog, "2026-10-26T09:00").steps
+        // Raw chicken keeps two days in the fridge: it covers Wednesday, and Friday needs the frozen pack.
+        assertTrue(steps("2026-10-28").isEmpty())
+        assertEquals("2026-10-29T20:00", steps("2026-10-30").single().moveBy)
     }
 }

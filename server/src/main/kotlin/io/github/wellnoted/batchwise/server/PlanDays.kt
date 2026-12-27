@@ -3,6 +3,7 @@ package io.github.wellnoted.batchwise.server
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.PlanScope
 import io.github.wellnoted.batchwise.core.household.Trips
@@ -115,7 +116,12 @@ private fun BatchWiseService.mealView(e: PlanEntry, calc: io.github.wellnoted.ba
         }
         is MealSource.Leftover -> {
             val item = snapshot.data.inventory.firstOrNull { it.id == src.inventoryItemId }
-            MealView(e.id, e.occasionId, "leftover", item?.name ?: "Leftovers", people = people, eatenBy = eatenBy, cookedOn = e.cookedOn, note = e.note, weight = e.weight)
+            val recipe = Leftovers.recipeOf(src, snapshot.data.inventory)?.let { id -> snapshot.library.recipes.firstOrNull { it.id == id } }
+            val portions = if (recipe == null) emptyList() else runCatching { calc.portions(Leftovers.onThePlate(e, snapshot.data.inventory))?.let(::portionViews) }.getOrNull().orEmpty()
+            MealView(
+                e.id, e.occasionId, "leftover", recipe?.title ?: item?.name ?: "Leftovers", recipe?.id, recipe?.let { snapshot.data.recipeImages[it.id] },
+                people, eatenBy, e.cookedOn, e.note, portions, weight = e.weight,
+            )
         }
         is MealSource.External -> MealView(e.id, e.occasionId, "external", src.name, people = people, eatenBy = eatenBy, note = e.note, kcal = src.nutrients?.kcal, weight = e.weight)
         else -> MealView(e.id, e.occasionId, "skip", "Skipped", people = people, eatenBy = eatenBy, note = e.note)

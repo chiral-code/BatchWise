@@ -106,9 +106,11 @@ On Windows, use `gradlew.bat` in place of `./gradlew`. Run the tests with:
 
 ```sh
 ./gradlew :core:jvmTest                  # shared engine: scaling, nutrition, planning, lists, importers
-./gradlew :app-android:testDebugUnitTest # the Android app's logic
+./gradlew :app-android:testDebugUnitTest # the Android app's logic and screens
 ./gradlew :server:test                   # the optional server: REST, MCP, auth, proposals
 ```
+
+The app's tests also draw its main screens on an ordinary phone, a narrow phone and one with large text. They fail when a word is split, cut off or off the screen, and save the pictures in `app-android/build/reports/screens`.
 
 CI ([`android.yml`](.github/workflows/android.yml), [`ci.yml`](.github/workflows/ci.yml)) runs these on every push.
 
@@ -126,14 +128,16 @@ CI ([`android.yml`](.github/workflows/android.yml), [`ci.yml`](.github/workflows
 Design and format documentation lives in [`docs/`](docs):
 
 - [SPEC.md](docs/SPEC.md): what BatchWise is and the principles behind it
-- [FORMAT.md](docs/FORMAT.md) and [recipe-file-format.md](docs/recipe-file-format.md): the JSON formats for backups and shared recipes
+- [FORMAT.md](docs/FORMAT.md) and [recipe-file-format.md](docs/recipe-file-format.md): the formats of backups and shared recipes
 - [SYNC.md](docs/SYNC.md): how phones and the server stay in step
 - [SERVER.md](docs/SERVER.md) and [SERVER_OPERATIONS.md](docs/SERVER_OPERATIONS.md): running the server
 - [VOICE.md](docs/VOICE.md): hands-free control while cooking
 
 ## Privacy
 
-BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode,. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run.
+BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode, or asking the assistant, which uses the AI service you set up. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run. If Android's own backup is on in the phone's settings, Android may also keep a copy of the app's data in your Google account.
+
+To keep everything safe, save a backup file from Settings > Back up and restore, or from the browser. It has the whole household and its photos, and any phone or server with BatchWise can restore it.
 
 ## Data
 

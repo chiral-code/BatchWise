@@ -101,4 +101,39 @@ class InboxTest {
         assertTrue(g[0] is Inbox.Entry.Single && g[2] is Inbox.Entry.Single)
         assertTrue(Inbox.grouped(list.filter { it.kind != Inbox.Kind.CHECK }).all { it is Inbox.Entry.Single })
     }
+
+    private fun name(n: String) = Inbox.Notice("name:$n", Inbox.Kind.NAME, Inbox.NAME_PREFIX + n, "body", Inbox.Target.NameThis(n))
+    private val kimchi = Inbox.Notice("b", Inbox.Kind.BATCH, "Kimchi needs attention", "body", Inbox.Target.Batch("k"))
+
+    @Test
+    fun thingsToNameAreOneRowThatOpensTheList() {
+        val row = Inbox.grouped(listOf(kimchi) + listOf("Zorp", "Quux", "Blorb", "Wug").map(::name)).let { assertEquals(2, it.size); it[1] as Inbox.Entry.Rollup }
+        assertEquals("4 things to name", row.notice.title)
+        assertTrue(row.notice.body.startsWith("Zorp, Quux, Blorb and 1 more. "), row.notice.body)
+        assertEquals(Inbox.Target.NameThis(null), row.notice.target)
+        assertEquals(listOf("name:Zorp", "name:Quux", "name:Blorb", "name:Wug"), row.ids, "opening it marks every one read")
+        // One on its own says which it is and opens at it.
+        assertEquals(Inbox.Target.NameThis("Zorp"), (Inbox.grouped(listOf(name("Zorp"))).single() as Inbox.Entry.Single).notice.target)
+    }
+
+    @Test
+    fun thingsToNameStayOneRowWhenOnlySomeAreRead() {
+        val names = listOf("Zorp", "Quux", "Wug").map(::name)
+        val all = listOf(kimchi) + names
+        assertEquals(2, Inbox.unread(all, emptySet()), "the bell counts the row once")
+
+        // One added since the others were seen: the row is new again, with that one named first.
+        val (new, earlier) = Inbox.sections(all, setOf("b", "name:Zorp", "name:Quux"))
+        val row = (new.single() as Inbox.Entry.Rollup)
+        assertEquals(3, row.ids.size)
+        assertTrue(row.notice.body.startsWith("Wug, Zorp, Quux. "), row.notice.body)
+        assertEquals(listOf("b"), earlier.map { (it as Inbox.Entry.Single).notice.id })
+        assertEquals(1, Inbox.unread(all, setOf("b", "name:Zorp", "name:Quux")))
+
+        // Opened: the whole row is read.
+        val (none, read) = Inbox.sections(all, all.map { it.id }.toSet())
+        assertTrue(none.isEmpty())
+        assertEquals(2, read.size)
+        assertEquals(0, Inbox.unread(all, all.map { it.id }.toSet()))
+    }
 }

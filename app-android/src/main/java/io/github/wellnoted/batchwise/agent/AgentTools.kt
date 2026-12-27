@@ -1019,7 +1019,11 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     when (val s = e.source) {
                         is MealSource.FromRecipe -> { put("recipeId", s.recipeId); put("title", store.recipe(s.recipeId)?.title ?: "?") }
                         is MealSource.External -> { put("external", s.name); s.nutrients?.let { putJsonObject("perPersonPerServing") { nutrients(it) } } }
-                        is MealSource.Leftover -> put("leftover", s.inventoryItemId)
+                        is MealSource.Leftover -> {
+                            put("leftover", s.inventoryItemId)
+                            // Not recipeId: that would read as something to cook.
+                            io.github.wellnoted.batchwise.core.inventory.Leftovers.recipeOf(s, store.inventory())?.let(store::recipe)?.let { put("title", it.title) }
+                        }
                         MealSource.Skip -> put("skip", true)
                     }
                     putJsonArray("people") { e.attendees.forEach { at -> add("${at.personId}×${at.servings}" + (at.share?.let { s -> " (share $s of the recipe)" } ?: "")) } }
@@ -1054,6 +1058,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             putJsonArray("checkYouHave") { l.pantry.forEach { add(it.name) } }
             putJsonArray("fromHome") { l.fromHome.forEach { add(it.name + (it.product?.let { p -> ": ${p.name}" } ?: "")) } }
             putJsonArray("problems") { l.problems.forEach { add(it) } }
+            if (l.notes.isNotEmpty()) putJsonArray("notes") { l.notes.forEach { add(it) } }
         }, "Built the shopping list $from to $to")
     }
 

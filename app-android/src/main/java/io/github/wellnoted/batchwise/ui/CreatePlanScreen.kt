@@ -57,7 +57,15 @@ import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
 import io.github.wellnoted.batchwise.data.PlanGenerator
 import io.github.wellnoted.batchwise.core.planning.PlanRequest
+import io.github.wellnoted.batchwise.data.AppJson
 import io.github.wellnoted.batchwise.data.PlanView
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.runtime.toMutableStateList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,9 +99,9 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
     var step by rememberSaveable { mutableStateOf(PlanStep.DAYS) }
     val today = Dates.today()
     val thisMonday = Dates.monday(today)
-    val days = remember { mutableStateListOf<String>() }
-    val occasions = remember { mutableStateListOf<String>() }
-    val people = remember { mutableStateMapOf<String, Set<String>>() }
+    val days = rememberSaveable(saver = WORDS) { mutableStateListOf<String>() }
+    val occasions = rememberSaveable(saver = WORDS) { mutableStateListOf<String>() }
+    val people = rememberSaveable(saver = PEOPLE) { mutableStateMapOf<String, Set<String>>() }
     var weeks by rememberSaveable { mutableStateOf(5) }
     var portions by rememberSaveable { mutableStateOf(3f) }
     var keepExisting by rememberSaveable { mutableStateOf(true) }
@@ -101,10 +109,10 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
     var quickOnly by rememberSaveable { mutableStateOf(false) }
     var useInventory by rememberSaveable { mutableStateOf(true) }
     var useLeftovers by rememberSaveable { mutableStateOf(false) }
-    val dislikes = remember { mutableStateListOf<String>() }
+    val dislikes = rememberSaveable(saver = WORDS) { mutableStateListOf<String>() }
     var seed by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
-    var plan by remember { mutableStateOf<GeneratedPlan?>(null) }
-    var initialized by remember { mutableStateOf(false) }
+    var plan by rememberSaveable(stateSaver = PLAN) { mutableStateOf<GeneratedPlan?>(null) }
+    var initialized by rememberSaveable { mutableStateOf(false) }
 
     val s = setup
     if (s == null) return Loading()
@@ -131,17 +139,19 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
         portions.roundToInt(), keepExisting, favoritesFirst, if (quickOnly) 30 else null, seed,
         useInventory = useInventory, useLeftovers = useLeftovers,
     )
-    fun generate() = scope.launch {
-        plan = null
+    // Made on reaching the last step, again after Shuffle, and when a plan being made was cut short (the phone was turned).
+    LaunchedEffect(step, seed) {
+        if (step != PlanStep.PREVIEW || plan != null) return@LaunchedEffect
         val req = request()
         plan = withContext(Dispatchers.IO) { PlanGenerator.setDislikes(c.store, dislikes.toList()); PlanGenerator.generate(c.store, c.catalog, req) }
     }
     fun next() {
         val i = step.ordinal + 1
+        plan = null
         if (i < PlanStep.entries.size) step = PlanStep.entries[i]
-        if (step == PlanStep.PREVIEW) generate()
     }
     fun back() { if (step.ordinal == 0) onClose() else step = PlanStep.entries[step.ordinal - 1] }
+    BackHandler(enabled = step.ordinal > 0) { back() }
     val eaters = people.filterValues { os -> os.any { it in occasions } }.size
 
     Scaffold(
@@ -191,7 +201,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                         val all = open.isNotEmpty() && open.all { it in days }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                when (w) { 0 -> "This week"; 1 -> "Next week"; else -> "${Dates.short(monday)} – ${Dates.short(monday.plusDays(6))}" },
+                                when (w) { 0 -> "This week"; 1 -> "Next week"; else -> Dates.range(monday, monday.plusDays(6)) },
                                 Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             )
                             if (open.isNotEmpty()) TextButton(onClick = { if (all) days.removeAll(open) else open.filter { it !in days }.forEach(days::add) }) {
@@ -303,7 +313,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                     Card {
                         ToggleRow("Keep meals already planned", keepExisting) { keepExisting = it }
                         HorizontalDivider()
-                        ToggleRow("Favourites first", favoritesFirst) { favoritesFirst = it }
+                        ToggleRow("Favorites first", favoritesFirst) { favoritesFirst = it }
                         HorizontalDivider()
                         ToggleRow("Quick recipes only (30 min or less)", quickOnly) { quickOnly = it }
                         HorizontalDivider()
@@ -326,11 +336,11 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             (dayOccasions.firstOrNull { it.first == ch.occasionId }?.second ?: ch.occasionId) + " · " +
-                                                ch.days.joinToString { Dates.day(Dates.parse(it)) } + if (ch.fresh) " · made fresh" else "",
+                                                Dates.list(ch.days.map(Dates::parse)) + if (ch.fresh) " · made fresh" else "",
                                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                                         )
                                         Text(ch.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        AvatarStack(ch.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, 20)
+                                        AvatarStack(ch.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, ch.people.map { household.person(it)?.name ?: it }, 20)
                                         if (ch.usesUp.isNotEmpty()) Text("Uses up " + ch.usesUp.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
@@ -364,14 +374,14 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                             Text(lo.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            AvatarStack(lo.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, 20)
+                                            AvatarStack(lo.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, lo.people.map { household.person(it)?.name ?: it }, 20)
                                         }
                                         TextButton(onClick = { plan = p.copy(leftovers = p.leftovers.filterIndexed { j, _ -> j != i }) }) { Text("Remove") }
                                     }
                                 }
                             }
                         }
-                        AssistChip({ seed += 1; generate() }, label = { Text("Shuffle all") })
+                        AssistChip({ plan = null; seed += 1 }, label = { Text("Shuffle all") })
                     }
                 }
             }
@@ -386,6 +396,20 @@ private fun ToggleRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
         Switch(on, onChange)
     }
 }
+
+/** Keep the wizard's answers through turning the phone, a visit to a person's page, or the app being closed in the background. */
+private val WORDS = listSaver<SnapshotStateList<String>, String>({ it.toList() }, { it.toMutableStateList() })
+private val PEOPLE = listSaver<SnapshotStateMap<String, Set<String>>, String>(
+    { m -> m.map { (id, os) -> (listOf(id) + os).joinToString("\n") } },
+    { saved -> mutableStateMapOf<String, Set<String>>().apply { saved.forEach { line -> line.split('\n').let { put(it.first(), it.drop(1).toSet()) } } } },
+)
+
+/** Enough swaps to choose from. All of them, for a big library and a long plan, would be more than Android lets a screen save. */
+private const val SAVED_SWAPS = 20
+private val PLAN = Saver<GeneratedPlan?, String>(
+    { p -> p?.let { AppJson.encodeToString(GeneratedPlan.serializer(), it.copy(chunks = it.chunks.map { c -> c.copy(alternatives = c.alternatives.take(SAVED_SWAPS)) })) } },
+    { AppJson.decodeFromString(GeneratedPlan.serializer(), it) },
+)
 
 private fun portionsLabel(n: Int) = when (n) {
     1 -> "1 portion (no leftovers)"

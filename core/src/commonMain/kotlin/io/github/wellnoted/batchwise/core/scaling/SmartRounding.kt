@@ -39,7 +39,9 @@ object SmartRounding {
         CUP -> if (amount < 1) 0.125 else 0.25
         FL_OZ -> 0.5
         ITEM, PIECE -> if (amount < 3) 0.5 else 1.0
-        CLOVE, SLICE, LEAF, CAN, PINCH -> 1.0
+        // A portion of a can is part of one: whole cans are only for buying.
+        CAN -> if (amount < 0.25) 0.125 else 0.25
+        CLOVE, SLICE, LEAF, PINCH -> 1.0
     }
 
     fun round(amount: Double, unit: MeasureUnit, role: Role): Double {

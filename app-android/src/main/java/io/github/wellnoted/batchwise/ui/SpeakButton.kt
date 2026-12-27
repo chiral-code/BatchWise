@@ -227,7 +227,7 @@ fun SpeakButton(
     }
 }
 
-private fun Context.findActivity(): Activity? {
+internal fun Context.findActivity(): Activity? {
     var c = this
     while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }
     return null

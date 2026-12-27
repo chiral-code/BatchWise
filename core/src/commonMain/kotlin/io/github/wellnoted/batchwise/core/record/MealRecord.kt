@@ -379,7 +379,7 @@ object MealRecords {
             }
             is MealSource.Leftover -> {
                 val item = inventory.firstOrNull { it.id == src.inventoryItemId }
-                val recipe = item?.recipeId?.let(recipes)
+                val recipe = io.github.wellnoted.batchwise.core.inventory.Leftovers.recipeOf(src, inventory)?.let(recipes)
                 val leftover = base.copy(source = "leftover", name = item?.name ?: "Leftovers")
                 if (recipe == null) leftover.copy(estimateReasons = listOf("The leftover container is gone or wasn't from a recipe, so its nutrition isn't known."))
                 else recipeItem(

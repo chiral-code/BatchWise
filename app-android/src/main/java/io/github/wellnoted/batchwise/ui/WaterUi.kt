@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,11 +60,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.Water
 import io.github.wellnoted.batchwise.core.household.WaterSettings
@@ -100,9 +103,14 @@ fun WaterCard(day: WaterLog.Day, name: String, imperial: Boolean, onAdd: (Double
                 }
                 IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "$name's water settings") }
             }
-            Row(Modifier.padding(end = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ContainerTile(Container.GLASS, day.settings.glassMl, day.progress, imperial, { onAdd(day.settings.glassMl) }, onTakeOff, Modifier.weight(1f))
-                ContainerTile(Container.BOTTLE, day.settings.bottleMl, day.progress, imperial, { onAdd(day.settings.bottleMl) }, onTakeOff, Modifier.weight(1f))
+            BoxWithConstraints(Modifier.padding(end = 12.dp)) {
+                // Side by side when both have room for their words, else one above the other.
+                val besides = 116.dp // the drawing, the + and the gaps in a tile
+                val sideBySide = (maxWidth - 12.dp) / 2 - besides >= with(LocalDensity.current) { 50.sp.toDp() }
+                val glass = @Composable { m: Modifier -> ContainerTile(Container.GLASS, day.settings.glassMl, day.progress, imperial, { onAdd(day.settings.glassMl) }, onTakeOff, m) }
+                val bottle = @Composable { m: Modifier -> ContainerTile(Container.BOTTLE, day.settings.bottleMl, day.progress, imperial, { onAdd(day.settings.bottleMl) }, onTakeOff, m) }
+                if (sideBySide) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { glass(Modifier.weight(1f)); bottle(Modifier.weight(1f)) }
+                else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { glass(Modifier.fillMaxWidth()); bottle(Modifier.fillMaxWidth()) }
             }
             Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 LinearProgressIndicator({ day.progress }, Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)))
@@ -257,7 +265,7 @@ fun WaterScreen(personId: String?, onBack: () -> Unit) {
                     }
                 }
                 Text(
-                    "Amounts are in ${if (metricOrNot) "fluid ounces" else "millilitres and litres"}, following Measurements in Settings → Display.",
+                    "Amounts are in ${if (metricOrNot) "fluid ounces" else "milliliters and liters"}, following Measurements in Settings → Display.",
                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

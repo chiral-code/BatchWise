@@ -1,6 +1,9 @@
 package io.github.wellnoted.batchwise.server.web
 
+import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
+import io.github.wellnoted.batchwise.core.shopping.ListItem
+import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.units.UnitSystem
 import io.github.wellnoted.batchwise.server.PlanShoppingList
 import kotlinx.serialization.Serializable
@@ -45,10 +48,13 @@ data class ShoppingListView(
         val atHome: List<String> = emptyList(),
         /** The food it is, for routing it to another store or home. Null when the name isn't matched to a food. */
         val foodId: String? = null,
+        /** What putting this line away records: how much was bought. Send it back to /inventory/purchases. Null when it isn't something to put away. */
+        val purchase: Purchase? = null,
     )
 
     companion object {
-        fun of(result: PlanShoppingList) = ShoppingListView(
+        /** With [purchase], each line to buy also says what to record when it's put away. */
+        fun of(result: PlanShoppingList, purchase: ((ListItem) -> Purchase)? = null) = ShoppingListView(
             stores = result.list.grouped().mapValues { (_, sections) ->
                 sections.mapValues { (_, items) ->
                     items.map { i ->
@@ -62,6 +68,7 @@ data class ShoppingListView(
                             notes = i.notes,
                             extraIds = i.sources.filter { it.startsWith("extra:") }.map { it.removePrefix("extra:") },
                             atHome = i.atHome,
+                            purchase = purchase?.takeIf { !i.pantryCheck && i.storeId != ShoppingListBuilder.HOME_STORE }?.invoke(i),
                         )
                     }
                 }

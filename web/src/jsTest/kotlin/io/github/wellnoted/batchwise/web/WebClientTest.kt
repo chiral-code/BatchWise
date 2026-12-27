@@ -143,6 +143,20 @@ class WebClientTest {
     }
 
     @Test
+    fun liveUpdatesGoOnAfterAReloadFails() = runTest {
+        val server = FakeServer()
+        server.on("GET /api/sync/head?after=1", 200, """{"lastSeq":2,"keys":["x"],"truncated":false,"pendingProposals":0}""")
+        server.on("GET /api/sync/head?after=2", 200, """{"lastSeq":3,"keys":["y"],"truncated":false,"pendingProposals":0}""")
+        server.on("GET /api/sync/head?after=3", 200, """{"lastSeq":3,"keys":[],"truncated":false,"pendingProposals":0}""")
+        val seen = mutableListOf<String>()
+        val job = launch { LiveUpdates(BatchWiseApi(server), 1, 0).run { seen += it.keys; throw IllegalStateException("an answer it can't read") } }
+        advanceTimeBy(15_001)
+        assertTrue(job.isActive)
+        job.cancel()
+        assertEquals(listOf("x", "y"), seen)
+    }
+
+    @Test
     fun liveUpdatesSkipHiddenTabs() = runTest {
         val server = FakeServer()
         server.on("GET /api/sync/head?after=1", 200, """{"lastSeq":2,"keys":["x"],"truncated":false,"pendingProposals":0}""")

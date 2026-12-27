@@ -45,9 +45,9 @@ enum class Accent(val label: String, val argb: Long) {
  * one colour picked on the colour wheel ([DisplaySettings.customBackground]).
  */
 enum class Background(val label: String) {
-    COOL_GREY("Cool grey"),
+    COOL_GREY("Cool gray"),
     BLACK("Black"),
-    WARM_GREY("Warm grey"),
+    WARM_GREY("Warm gray"),
     DEEP_BLUE("Deep blue"),
     CUSTOM("Custom"),
     ;

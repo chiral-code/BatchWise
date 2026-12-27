@@ -78,7 +78,7 @@ object MealMoves {
         val moved = pushed.map { e ->
             val people = e.attendees
             val (date, occasion) = destination(s, plan, e, people.map { it.personId }, last)
-            val to = e.copy(id = PlanEntry.freeId(PlanEntry.idFor(date, occasion, people.map { it.personId }), plan.map { it.id }), date = date, occasionId = occasion)
+            val to = e.copy(id = PlanEntry.freeId(PlanEntry.idFor(date, occasion, people.map { it.personId }), plan.map { it.id }), date = date, occasionId = occasion, cookOn = e.cookOn.takeIf { date == e.date })
             plan += to
             Moved(e, to, useBy(s, to))
         }
@@ -111,7 +111,8 @@ object MealMoves {
         if (day == entry.date && occasionId == entry.occasionId) return emptyList()
         val people = entry.attendees.map { it.personId }
         val id = PlanEntry.freeId(PlanEntry.idFor(day, occasionId, people), s.data.plan.filter { it.id != entry.id }.map { it.id })
-        val to = entry.copy(id = id, date = day, occasionId = occasionId)
+        // On another day it's no longer part of the batch it was planned with; see CookDays for what it joins.
+        val to = entry.copy(id = id, date = day, occasionId = occasionId, cookOn = entry.cookOn.takeIf { day == entry.date })
 
         val changes = mutableListOf<Change>(Change.DeletePlanEntry(entry.id), Change.UpsertPlanEntry(to))
         // Eaten marks are keyed by the entry id, so they follow it.

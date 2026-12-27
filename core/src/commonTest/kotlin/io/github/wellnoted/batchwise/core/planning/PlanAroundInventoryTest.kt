@@ -94,7 +94,7 @@ class PlanAroundInventoryTest {
         assertTrue(plan.leftovers.all { it.inventoryItemId == "box" && it.people == listOf("a") })
         assertEquals(listOf("2026-10-28"), plan.chunks.single().days)
         val entries = plan.entries()
-        assertEquals(MealSource.Leftover("box"), entries.first { it.date == "2026-10-26" }.source)
+        assertEquals(MealSource.Leftover("box", "p1"), entries.first { it.date == "2026-10-26" }.source)
         assertTrue(plan.summary().endsWith(", 2 from leftovers"), plan.summary())
         assertTrue(plan.notes.any { it.contains("from leftovers") })
 

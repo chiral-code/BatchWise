@@ -173,7 +173,7 @@ class OverviewModel(private val api: BatchWiseApi, private val tripFor: (Househo
         val title = when (val s = e.source) {
             is MealSource.FromRecipe -> titles.getOrPut(s.recipeId) { runCatching { api.recipe(s.recipeId).title }.getOrDefault("A recipe") }
             is MealSource.External -> s.name
-            is MealSource.Leftover -> "Leftovers"
+            is MealSource.Leftover -> s.recipeId?.let { id -> titles[id] ?: runCatching { api.recipe(id).title }.getOrNull()?.also { titles[id] = it } } ?: "Leftovers"
             else -> "Skipped"
         }
         val names = e.attendees.mapNotNull { a -> household.people.firstOrNull { it.id == a.personId }?.name }
@@ -204,7 +204,15 @@ class LiveUpdates(private val api: BatchWiseApi, var lastSeq: Long, private var 
             if (head.lastSeq != lastSeq || head.pendingProposals != pending) {
                 lastSeq = head.lastSeq
                 pending = head.pendingProposals
-                onChange(head)
+                // A reload that goes wrong is that screen's to show. The next change is still looked for.
+                try {
+                    onChange(head)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e is ApiException && e.status == 401) throw e
+                    Failures.report(e)
+                }
             }
         }
     }

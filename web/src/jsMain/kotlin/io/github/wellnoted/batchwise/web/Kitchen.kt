@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.Quantity
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 // ---- What the server sends (server/Inventory.kt itemJson, Areas.kt, core Cookability and Processes) ----
 
@@ -117,7 +118,9 @@ class KitchenModel(private val api: BatchWiseApi) {
         private set
     var filter by mutableStateOf("")
     var error: String? by mutableStateOf(null)
-    var note: String? by mutableStateOf(null)
+    /** What was just done, with its Undo. */
+    val last = LastAction(api)
+    val note: String? get() = last.note
     var busy by mutableStateOf(false)
         private set
 
@@ -157,43 +160,51 @@ class KitchenModel(private val api: BatchWiseApi) {
         throw e
     }
 
-    private suspend fun act(done: String, block: suspend () -> Unit): Boolean {
+    /** [block] returns the server's answers, which Undo works from. */
+    private suspend fun act(done: String, onUndone: () -> Unit = {}, block: suspend () -> List<JsonElement>): Boolean {
         busy = true
-        val ok = guard(block)
-        busy = false
+        var answers = emptyList<JsonElement>()
+        val ok = try { guard { answers = block() } } finally { busy = false }
         if (ok) {
-            note = done
+            last.show(done, answers, onUndone)
             load()
         }
         return ok
     }
 
+    /** Takes back what the note says was done. */
+    suspend fun undo() {
+        busy = true
+        try { guard { last.undo() } } finally { busy = false }
+        if (error == null) load()
+    }
+
     suspend fun adjust(item: KitchenItem, by: Double) =
-        act("${item.name}: ${if (by > 0) "+" else ""}${AmountFormat.number(by, false)}") { api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/adjust", """{"by":$by}""") }
+        act("${item.name}: ${if (by > 0) "+" else ""}${AmountFormat.number(by, false)}") { listOf(api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/adjust", """{"by":$by}""")) }
 
     suspend fun level(item: KitchenItem, level: StockLevel) =
-        act("${item.name}: ${levelLabel(level).lowercase()}") { api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/level", """{"level":"${level.name.lowercase()}"}""") }
+        act("${item.name}: ${levelLabel(level).lowercase()}") { listOf(api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/level", """{"level":"${level.name.lowercase()}"}""")) }
 
     /** Moves [item] to another area (its type decides fridge, freezer or pantry), or [count] of it. */
     suspend fun move(item: KitchenItem, areaId: String, count: Double? = null) =
-        act("Moved ${item.name}") { api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/move", """{"area":${str(areaId)}${count?.let { ""","count":$it""" } ?: ""}}""") }
+        act("Moved ${item.name}") { listOf(api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/move", """{"area":${str(areaId)}${count?.let { ""","count":$it""" } ?: ""}}""")) }
 
     /** The date on the pack; null goes back to an estimate. */
     suspend fun useBy(item: KitchenItem, date: String?) =
-        act(if (date == null) "Use-by estimated again" else "Use-by set") { api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/expiry", if (date == null) "{}" else """{"expires":${str(date)}}""") }
+        act(if (date == null) "Use-by estimated again" else "Use-by set") { listOf(api.post("/api/inventory/${BatchWiseApi.enc(item.id)}/expiry", if (date == null) "{}" else """{"expires":${str(date)}}""")) }
 
-    suspend fun remove(item: KitchenItem) = act("Removed ${item.name}") { api.delete("/api/inventory/${BatchWiseApi.enc(item.id)}") }
+    suspend fun remove(item: KitchenItem) = act("Removed ${item.name}") { listOf(api.delete("/api/inventory/${BatchWiseApi.enc(item.id)}")) }
 
-    suspend fun removePhoto(item: KitchenItem) = act("Photo removed") { api.delete("/api/inventory/${BatchWiseApi.enc(item.id)}/photo") }
+    suspend fun removePhoto(item: KitchenItem) = act("Photo removed") { listOf(api.delete("/api/inventory/${BatchWiseApi.enc(item.id)}/photo")) }
 
-    suspend fun photo(upload: suspend () -> Unit) = act("Photo saved") { upload() }
+    suspend fun photo(upload: suspend () -> Unit) = act("Photo saved") { upload(); emptyList() }
 
     /** Puts a shop away: one change for the whole trip, as on the phone. */
-    suspend fun putAway(purchases: List<Purchase>) = act("Put away ${purchases.size} thing${if (purchases.size == 1) "" else "s"}") { api.purchases(purchases) }
+    suspend fun putAway(purchases: List<Purchase>) = act("Put away ${purchases.size} thing${if (purchases.size == 1) "" else "s"}") { listOf(api.purchases(purchases)) }
 
-    suspend fun addArea(name: String, type: String) = act("Added $name") { api.post("/api/areas", """{"name":${str(name)},"type":${str(type)}}""") }
+    suspend fun addArea(name: String, type: String) = act("Added $name") { listOf(api.post("/api/areas", """{"name":${str(name)},"type":${str(type)}}""")) }
 
-    suspend fun process(item: ProcessView, action: String) = act("${item.name}: $action") { api.post("/api/processes/${BatchWiseApi.enc(item.itemId)}/$action", "{}") }
+    suspend fun process(item: ProcessView, action: String) = act(when (action) { "discard" -> "Discarded ${item.name}"; "finish" -> "Finished ${item.name}"; else -> "${item.name}: ${item.nextStage ?: action}" }) { listOf(api.post("/api/processes/${BatchWiseApi.enc(item.itemId)}/$action", "{}")) }
 
     /** What a typed barcode is, or null (with [error] set) when the lookup failed. */
     suspend fun lookupBarcode(code: String): BarcodeInfo? {

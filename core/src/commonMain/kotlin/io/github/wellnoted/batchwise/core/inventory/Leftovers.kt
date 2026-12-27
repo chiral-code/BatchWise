@@ -15,6 +15,19 @@ import kotlin.math.floor
 
 /** Leftover containers: which one a planned meal is eaten from, and which are still free to plan. */
 object Leftovers {
+    /** The recipe a leftover meal is of: the one kept with it, else its container's while that's still there. */
+    fun recipeOf(source: MealSource.Leftover, inventory: List<InventoryItem>): String? =
+        source.recipeId ?: inventory.firstOrNull { it.id == source.inventoryItemId }?.recipeId
+
+    /**
+     * [entry] as it's portioned: a leftover meal as a meal of the recipe it's from, any other as it is. Only for
+     * working out what's on the plate. As a recipe meal it would be shopped for and cooked again.
+     */
+    fun onThePlate(entry: PlanEntry, inventory: List<InventoryItem>): PlanEntry {
+        val recipeId = (entry.source as? MealSource.Leftover)?.let { recipeOf(it, inventory) } ?: return entry
+        return entry.copy(source = MealSource.FromRecipe(recipeId))
+    }
+
     /**
      * The container [personId] eats [entry] from: a leftover entry's own item,
      * or for a meal cooked ahead, their container of that recipe (their own
@@ -64,7 +77,12 @@ object Leftovers {
                 Cooking.cookEntries(listOf(entry.id), entry.date, withEntry, catalog).changes.ifEmpty { listOf(Change.SetCooked(listOf(entry.id), entry.date)) }
             } else listOf(Change.SetCooked(listOf(entry.id), entry.date))
         } else emptyList()
-        val made = listOf(mark) + cook
+        // Meals planned before the recipe was kept with them learn it now, while the container is still there to ask.
+        val kept = if (!eaten || src !is MealSource.Leftover) emptyList() else s.data.plan.mapNotNull { e ->
+            (e.source as? MealSource.Leftover)?.takeIf { it.inventoryItemId == src.inventoryItemId && it.recipeId == null }
+                ?.let { l -> recipeOf(l, s.data.inventory)?.let { Change.UpsertPlanEntry(e.copy(source = l.copy(recipeId = it))) } }
+        }
+        val made = kept + mark + cook
         val was = s.data.eaten.any { it.entryId == entry.id && it.personId == personId }
         if (was == eaten) return made
         val areas = StorageAreas.list(s.data.household)

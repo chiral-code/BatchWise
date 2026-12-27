@@ -1,11 +1,9 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import kotlinx.coroutines.launch
@@ -32,9 +30,9 @@ import kotlin.math.roundToInt
 
 @Composable
 fun AssistantScreen(model: AssistantModel) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var text by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { if (model.agents == null) model.load() }
+    LoadEffect(Unit) { if (model.agents == null) model.load() }
     fun send() {
         val t = text
         if (t.isBlank() || model.waiting) return
@@ -99,9 +97,9 @@ fun AssistantScreen(model: AssistantModel) {
 
 @Composable
 fun WaterSection(model: WaterModel, household: Household, date: String) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val members = household.members()
-    LaunchedEffect(date, members.map { it.id }) { model.load(date, members.map { it.id }) }
+    LoadEffect(date, members.map { it.id }) { model.load(date, members.map { it.id }) }
     var adding by remember { mutableStateOf(false) }
     H3 { Text("Water and drinks") }
     model.error?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
@@ -158,7 +156,7 @@ fun WaterSection(model: WaterModel, household: Household, date: String) {
 
 @Composable
 private fun AddDrinkDialog(model: WaterModel, household: Household, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val members = household.members()
     var person by remember { mutableStateOf(members.firstOrNull()?.id) }
     var name by remember { mutableStateOf("") }

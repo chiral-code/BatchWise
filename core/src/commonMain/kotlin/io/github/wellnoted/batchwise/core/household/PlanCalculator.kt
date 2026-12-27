@@ -179,21 +179,24 @@ class PlanCalculator(
 
     /**
      * Shopping demands for the given entries. The caller picks the entries:
-     * any date range, past days included.
+     * any date range, past days included. [usedOn] is the day a meal's
+     * ingredients are used, when that isn't the day it's eaten: a batch's are
+     * all used the day it's cooked
+     * ([io.github.wellnoted.batchwise.core.planning.CookDays.usedOn]).
      */
-    fun demands(entries: List<PlanEntry>, problems: MutableList<PlanProblem> = mutableListOf()): List<Demand> =
+    fun demands(entries: List<PlanEntry>, problems: MutableList<PlanProblem> = mutableListOf(), usedOn: (PlanEntry) -> IsoDate = { it.date }): List<Demand> =
         entries.flatMap { entry ->
             val ep = portions(entry, problems) ?: return@flatMap emptyList()
             val portioned = ep.portions.flatMap { p ->
                 val quantities = p.quantities()
                 ep.recipe.ingredients.mapIndexed { i, ing ->
-                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = entry.date)
+                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = usedOn(entry))
                 }
             }
             val asWritten = ep.byServings.flatMap { a ->
                 val quantities = ep.asWritten(a)
                 ep.recipe.ingredients.mapIndexed { i, ing ->
-                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = entry.date)
+                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = usedOn(entry))
                 }
             }
             portioned + asWritten

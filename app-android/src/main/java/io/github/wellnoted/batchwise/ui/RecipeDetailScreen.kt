@@ -1,5 +1,9 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -101,7 +105,10 @@ import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.Cook
 import io.github.wellnoted.batchwise.data.Store
+import io.github.wellnoted.batchwise.core.cooking.CookingAudience
 import io.github.wellnoted.batchwise.core.cooking.FinishFlow
+import io.github.wellnoted.batchwise.core.household.RecipeWeek
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,13 +129,13 @@ data class DetailArgs(
 )
 
 /** One person's share of this recipe across the week. */
-private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList(), val shownDate: String? = null)
+internal class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList(), val shownDate: String? = null)
 
 private fun recipeOnScreen(m: DetailModel, args: DetailArgs) = io.github.wellnoted.batchwise.agent.OnScreen.Recipe(
     m.recipe.id, m.recipe.title, m.versions[m.recipe.id], m.entry?.date ?: args.date, m.entry?.occasionId ?: args.occasionId, m.entry?.id,
 )
 
-private class DetailModel(
+internal class DetailModel(
     val recipe: Recipe,
     val household: Household,
     val imagePath: String?,
@@ -143,7 +150,13 @@ private class DetailModel(
     val monday: LocalDate,
     /** Members who eat this recipe this week, or everyone with one portion each when it isn't planned. */
     val week: List<PersonWeek>,
+    /** What one cook makes: everyone's portions for the whole batch, which may run past the week. */
+    val cooking: List<PersonWeek>,
+    /** The days [cooking] is for, when it's planned. */
+    val cookingFor: List<String>,
     val planned: Boolean,
+    /** The occasions it's planned at this week. */
+    val plannedAt: Set<String>,
     val units: WeightUnits,
     /** "Ande (Milk allergy): Greek yogurt" for each person whose restrictions this recipe breaks. */
     val conflicts: List<String>,
@@ -169,7 +182,8 @@ private class DetailModel(
 }
 
 
-private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String): DetailModel? {
+/** With [asked], [occasionId] was asked for rather than only being where a recipe with no meal starts. */
+internal fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String, asked: Boolean): DetailModel? {
     val recipe = store.recipe(args.recipeId) ?: return null
     val household = store.household() ?: Household()
     val entry = args.entryId?.let { id -> store.planEntries(args.date ?: date, args.date ?: date).firstOrNull { it.id == id } }
@@ -179,7 +193,10 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val resolved = ResolvedRecipe.resolve(recipe, catalog)
     val monday = Dates.monday(Dates.parse(date))
     // The week around the meal, so a meal's share of its occasion is worked out here as it is elsewhere.
-    val around = store.scopedPlanEntries(monday.toString(), monday.plusDays(6).toString())
+    // Read far enough each way to see all of a batch that starts or ends in another week.
+    val sunday = monday.plusDays(6).toString()
+    val today = Dates.today().toString()
+    val around = CookDays.window(minOf(monday.toString(), today), maxOf(sunday, Dates.today().plusDays(60).toString())).let { (a, b) -> store.scopedPlanEntries(a, b) }
     // Portions on the plate follow calorie balancing for those who have it on; a batch is sized at the normal targets.
     val calc = io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around)
     val batchCalc = io.github.wellnoted.batchwise.core.household.PlanCalculator(household, store::recipe, catalog, plan = around)
@@ -188,13 +205,16 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val category = group?.category ?: MealCategory.of(recipe.tags, recipe.title)
     val drink = category == MealCategory.DRINK
     val portionable = PortionSolver.chooseBasis(resolved) != null && !drink
-    val portions = if (portionable) {
-        val attendees = entry?.attendees ?: party.map { Attendee(it.id) }
-        runCatching { calc.portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees), problems) }.getOrNull()
-    } else null
-
     val planned = around
-        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == recipe.id }
+        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == recipe.id && it.date in monday.toString()..sunday }
+    // The meal it was opened from is sized as it is on the plan. Anything else is one portion at the occasion shown,
+    // without this recipe's own meals there: they'd each take a part of the target from the other.
+    val preview = if (!portionable) null
+    else if (entry != null) runCatching { calc.portions(entry, problems) }.getOrNull()
+    else runCatching {
+        io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around.filter { (it.source as? MealSource.FromRecipe)?.recipeId != recipe.id })
+            .portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), party.map { Attendee(it.id) }), problems)
+    }.getOrNull()
     val fresh = recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
     val viewed = entry ?: planned.firstOrNull { it.date == date && it.occasionId == occasionId }
     val week = if (drink) emptyList() else if (planned.isNotEmpty()) {
@@ -206,13 +226,23 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
             PersonWeek(w.personId, w.days, servings.roundToInt().coerceAtLeast(1), w.shown, w.parts, if (fresh) w.entries.firstOrNull()?.date else null)
         }
     } else {
-        io.github.wellnoted.batchwise.core.household.RecipeWeek.unplanned(portions?.portions.orEmpty()).map { PersonWeek(it.personId, it.days, 1, it.shown, it.parts) }
+        io.github.wellnoted.batchwise.core.household.RecipeWeek.unplanned(preview?.portions.orEmpty()).map { PersonWeek(it.personId, it.days, 1, it.shown, it.parts) }
     }
+    // The batch the viewed meal is from, else the next one to cook. A meal that's past or cooked has its own week's amounts.
+    val cook = if (drink || recipe.prep.onTheDay) emptyList() else CookingAudience.meals(recipe.id, around, today, store::recipe, on = entry?.date)
+        .takeIf { ms -> entry == null || ms.any { it.id == entry.id } }.orEmpty()
+    val cooking = if (cook.isEmpty()) week else RecipeWeek.of(cook, RecipeWeek.eating(party.map { it.id }, cook), viewed, false, calc, batchCalc, portionable).map { w ->
+        val servings = w.entries.sumOf { e -> e.attendees.first { it.personId == w.personId }.servings }
+        PersonWeek(w.personId, w.days, servings.roundToInt().coerceAtLeast(1), w.shown, w.parts)
+    }
+    // Planned this week and opened from the library: the nutrients are the planned portions', the same as the calories at the top.
+    val ofWeek = if (entry == null && !asked && planned.isNotEmpty()) week.mapNotNull { it.portion } else emptyList()
+    val portions = if (ofWeek.isNotEmpty() && preview != null) preview.copy(portions = ofWeek) else preview
     val foods = resolved.lines.mapNotNull { it.food }
     return DetailModel(
         recipe, household, store.imagePath(recipe.id), recipe.id in store.favorites(), store.avatars(), resolved, entry, portions, problems,
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },
-        monday, week, planned.isNotEmpty(),
+        monday, week, cooking, cook.map { it.date }.distinct(), planned.isNotEmpty(), planned.map { it.occasionId }.toSet(),
         WeightUnits.of(store),
         party.flatMap { p ->
             p.restrictions.mapNotNull { r ->
@@ -229,10 +259,12 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     )
 }
 
-/** This recipe's planned meals from today to the end of the shown week that aren't cooked yet. */
-private fun openMeals(store: Store, d: DetailModel) =
-    store.planEntries(Dates.today().toString(), d.monday.plusDays(6).toString())
-        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == d.recipe.id && it.cookedOn == null }
+/** The planned meals finishing this recipe cooks: the ones Cooking Mode showed amounts for. */
+private fun openMeals(store: Store, d: DetailModel): List<PlanEntry> {
+    val today = Dates.today().toString()
+    return CookingAudience.meals(d.recipe.id, cookingPlan(store), today, store::recipe, on = d.entry?.date)
+        .filter { it.cookedOn == null }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -252,6 +284,8 @@ fun RecipeDetailScreen(
     val scope = rememberCoroutineScope()
     var date by rememberSaveable { mutableStateOf(args.date ?: args.pick?.date ?: Dates.today().toString()) }
     var occasion by rememberSaveable { mutableStateOf(args.occasionId ?: args.pick?.occasionId ?: "dinner") }
+    // Opened for one occasion, or one was picked under Nutrients. Until then a planned recipe shows the portions it's planned at.
+    var asked by rememberSaveable { mutableStateOf(args.occasionId != null || args.pick != null) }
     var precise by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(args.pick != null) }
     var weighing by rememberSaveable { mutableStateOf(false) }
@@ -259,17 +293,18 @@ fun RecipeDetailScreen(
     val ticked = remember(args.recipeId) { mutableStateListOf<Int>() }
     val struck = remember(args.recipeId) { mutableStateListOf<Int>() }
 
+    var settingUp by rememberSaveable { mutableStateOf(false) }
     var celebrating by rememberSaveable { mutableStateOf(false) }
     var eating by rememberSaveable { mutableStateOf(false) }
 
-    val model by rememberQuery(args, date, occasion) { loadDetail(args, date, occasion) }
+    val model by rememberQuery(args, date, occasion, asked) { loadDetail(args, date, occasion, asked) }
     val m = model
 
     // Back from Cooking Mode with the recipe finished: a batch gets a cheer and the weigh-the-batch dialog below; one portion asks to eat it now.
-    val finished by CookingFinish.recipeId.collectAsState()
+    val finished by CookingFinish.recipeIds.collectAsState()
     LaunchedEffect(finished, m) {
-        if (finished != args.recipeId || m == null) return@LaunchedEffect
-        CookingFinish.recipeId.value = null
+        if (finished != listOf(args.recipeId) || m == null) return@LaunchedEffect
+        CookingFinish.recipeIds.value = emptyList()
         val open = withContext(Dispatchers.IO) { openMeals(c.store, m) }
         if (Cook.finishFlow(m.recipe, open) == FinishFlow.EAT_OR_SAVE) eating = true else celebrating = true
     }
@@ -325,15 +360,15 @@ fun RecipeDetailScreen(
                 Text(m.recipe.title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
 
                 // Action row: favorite, calories, plan.
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, itemVerticalAlignment = Alignment.CenterVertically) {
                     ActionTile(if (m.favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite") {
                         scope.launch(Dispatchers.IO) { c.store.setFavorite(m.recipe.id, !m.favorite) }
                     }
                     // This phone's person's portion, or the first one's.
                     // A drink: one serving of the recipe.
                     val kcal = if (m.isDrink) m.resolved.perServing.kcal.takeIf { it > 0 }?.roundToInt()
-                    // The same portion the days line and the ingredient list below use, when the recipe is planned this week.
-                    else ThisPhone.first(m.week.mapNotNull { it.portion }.ifEmpty { m.portions?.portions.orEmpty() }, m.me) { it.attendee.personId }.firstOrNull()
+                    // The same portion Nutrients shows below.
+                    else ThisPhone.first(m.portions?.portions.orEmpty().ifEmpty { m.week.mapNotNull { it.portion } }, m.me) { it.attendee.personId }.firstOrNull()
                         ?.let { it.rounded().nutrients.kcal.roundToInt() }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(kcal?.toString() ?: "—", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
@@ -381,6 +416,10 @@ fun RecipeDetailScreen(
                         )
                     }
                 }
+                if (m.allergens.isNotEmpty() && m.allergensUnconfirmed) {
+                    Text("Allergen flags are inferred from USDA food names and haven't been checked by a person.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (m.versions.isNotEmpty()) {
                     Text("Versions", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -389,45 +428,8 @@ fun RecipeDetailScreen(
                         }
                     }
                 }
-                FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("For", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleSmall)
-                    MealCategory.entries.forEach { k ->
-                        FilterChip(m.category == k, {
-                            scope.launch {
-                                val ids = withContext(Dispatchers.IO) { Categories.set(c.store, listOf(m.recipe.id), k) }
-                                UndoBus.offer("Filed under ${k.label}", ids.lastOrNull())
-                            }
-                        }, label = { Text(k.label, maxLines = 1, softWrap = false) })
-                    }
-                }
-                Text(
-                    (if (m.categorySet) "" else "Guessed from the title. ") + "Only where it shows when browsing: plan it for any meal and it's portioned for that meal.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // Prepped in bulk (cooked once, eaten over days), made fresh (cooked each time) or ready to eat (nothing to make).
-                val styles = listOf(
-                    io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK to "In bulk",
-                    io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH to "Made fresh",
-                    io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT to "Ready to eat",
-                )
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    styles.forEachIndexed { i, (style, label) ->
-                        SegmentedButton(m.recipe.prep == style, {
-                            if (m.recipe.prep != style) scope.launch {
-                                val id = withContext(Dispatchers.IO) { c.store.commit("${style.label}: ${m.recipe.title}", listOf(Change.SetRecipePrep(m.recipe.id, style))) }
-                                UndoBus.offer("${m.recipe.title}: ${style.label.lowercase()}", id)
-                            }
-                        }, SegmentedButtonDefaults.itemShape(i, styles.size)) { Text(label, maxLines = 1, softWrap = false) }
-                    }
-                }
-                Text(
-                    when (m.recipe.prep) {
-                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH -> "Cooked each day it's eaten: never boxed up ahead or added to a prep session."
-                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT -> "Nothing to cook or prepare, like something eaten straight from the pack: never in a prep session or boxed up. It comes out of the Kitchen when it's eaten."
-                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK -> "Cooked once and eaten over the days it's planned, from containers."
-                    },
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // Cooking comes first: the button, anything to check, then the ingredients and steps.
+                if (m.recipe.steps.isNotEmpty()) androidx.compose.material3.Button(onClick = onCook, Modifier.fillMaxWidth()) { Text("Start cooking") }
                 if (m.conflicts.isNotEmpty()) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -436,10 +438,6 @@ fun RecipeDetailScreen(
                             if (m.allergensUnconfirmed) Text("Based on inferred USDA traits; ingredient labels win.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onErrorContainer)
                         }
                     }
-                }
-                if (m.allergens.isNotEmpty() && m.allergensUnconfirmed) {
-                    Text("Allergen flags are inferred from USDA food names and haven't been checked by a person.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 m.recipe.intro?.let {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
@@ -457,57 +455,10 @@ fun RecipeDetailScreen(
                     }
                 }
 
-                // Days in week. Not for a drink: those go on a day as drink cards, from Add to plan.
-                if (!m.isDrink) Text("Days in week", style = MaterialTheme.typography.titleLarge)
-                (if (m.isDrink) emptyList() else members).forEach { p ->
-                    val w = m.week.firstOrNull { it.personId == p.id }
-                    DaysRow(m.avatar(p.id), m.monday, w?.days.orEmpty()) { day ->
-                        scope.launch {
-                            val d = day.toString()
-                            val on = d in w?.days.orEmpty()
-                            val slots = m.household.occasionsOn(d).map { it.first }
-                            val id = withContext(Dispatchers.IO) {
-                                Planning.toggleDay(
-                                    c.store, m.recipe.id, m.recipe.title, p.id, d, m.monday.toString(), m.monday.plusDays(6).toString(),
-                                    occasion.takeIf { it in slots } ?: slots.firstOrNull() ?: occasion,
-                                )
-                            }
-                            UndoBus.offer("${if (on) "Removed ${p.name} from" else "Planned ${p.name} for"} ${Dates.day(day)}", id)
-                        }
-                    }
-                    val kcal = w?.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
-                    Text(
-                        when {
-                            !m.planned -> "Not planned this week. Tap a day to add it."
-                            w == null -> "${p.name} isn't eating this one"
-                            else -> "${p.name} eats ${kcal?.let { "$it cal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
-                        },
-                        Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                // Guests on this week's meals eat it too, so they're listed like everyone. Who they are is set on the Day screen: read-only here.
-                if (!m.isDrink) m.week.filter { w -> members.none { it.id == w.personId } }.forEach { w ->
-                    DaysRow(m.avatar(w.personId), m.monday, w.days, null)
-                    val kcal = w.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
-                    Text(
-                        "${m.household.person(w.personId)?.name ?: "A guest"} (guest) eats ${kcal?.let { "$it cal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}",
-                        Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                OutlinedButton(onClick = { weighing = true }, Modifier.align(Alignment.CenterHorizontally)) {
-                    Icon(Icons.Outlined.Scale, null); Box(Modifier.size(8.dp)); Text("Portion a cooked batch")
-                }
-                // Ferments, cures and starters take days: they're tracked as a batch in progress.
-                if (m.recipe.process != null) androidx.compose.material3.Button(onClick = { startingBatch = true }, Modifier.align(Alignment.CenterHorizontally)) {
-                    Icon(Icons.Outlined.Science, null); Box(Modifier.size(8.dp)); Text("Start batch")
-                }
-
                 // Ingredients for everyone's portions.
                 HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Ingredients", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                    Text("Ingredients", style = MaterialTheme.typography.titleLarge)
                     SingleChoiceSegmentedButtonRow {
                         WeightUnits.entries.forEachIndexed { i, u ->
                             SegmentedButton(m.units == u, { scope.launch(Dispatchers.IO) { WeightUnits.set(c.store, u) } }, SegmentedButtonDefaults.itemShape(i, 2)) {
@@ -516,16 +467,21 @@ fun RecipeDetailScreen(
                         }
                     }
                 }
-                val withPortions = m.week.filter { it.portion != null && it.parts.isNotEmpty() }
+                val withPortions = m.cooking.filter { it.portion != null && it.parts.isNotEmpty() }
                 if (withPortions.isNotEmpty()) {
                     val plan = BatchPlan.of(withPortions.flatMap { it.parts }, precise)
                     val fresh = m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
-                    val days = if (fresh) 1 else m.week.maxOfOrNull { it.days.size }?.coerceAtLeast(1) ?: 1
+                    val days = if (fresh) 1 else m.cooking.flatMap { it.days }.distinct().size.coerceAtLeast(1)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Quantities are for:", style = MaterialTheme.typography.bodyMedium)
-                        AvatarStack(withPortions.map { m.avatar(it.personId) }, 24)
+                        AvatarStack(withPortions.map { m.avatar(it.personId) }, withPortions.map { m.household.person(it.personId)?.name ?: "a guest" }, 24)
                         Text("  ${io.github.wellnoted.batchwise.core.household.RecipeWeek.headcount(withPortions.size, withPortions.count { w -> members.none { it.id == w.personId } })} · $days day${if (days == 1) "" else "s"}" + (withPortions.firstNotNullOfOrNull { it.shownDate }?.takeIf { fresh }?.let { " (${Dates.day(Dates.parse(it))})" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     }
+                    // A batch for other days than this week's says which, since "3 days" alone would read as these.
+                    if (m.cookingFor.any { it > m.monday.plusDays(6).toString() }) Text(
+                        "For ${Dates.list(m.cookingFor.map(Dates::parse))}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (fresh && m.week.any { it.days.size > 1 }) Text(
                         "Made fresh, so these are one day's amounts. Make it again each day it's planned.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -588,9 +544,57 @@ fun RecipeDetailScreen(
                     }
                     HorizontalDivider()
                     Text("Steps", style = MaterialTheme.typography.titleLarge)
-                    androidx.compose.material3.Button(onClick = onCook, Modifier.fillMaxWidth()) { Text("Start cooking") }
                     Text("Tap a step to cross it off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     m.recipe.steps.indices.forEach { StepRow(it) }
+                }
+
+                // The last step ends with a line of its own.
+                if (m.recipe.steps.isEmpty()) HorizontalDivider()
+                // Days in week. Not for a drink: those go on a day as drink cards, from Add to plan.
+                if (!m.isDrink) Text("Days in week", style = MaterialTheme.typography.titleLarge)
+                (if (m.isDrink) emptyList() else members).forEach { p ->
+                    val w = m.week.firstOrNull { it.personId == p.id }
+                    DaysRow(m.avatar(p.id), p.name, m.monday, w?.days.orEmpty()) { day ->
+                        scope.launch {
+                            val d = day.toString()
+                            val on = d in w?.days.orEmpty()
+                            val slots = m.household.occasionsOn(d).map { it.first }
+                            val id = withContext(Dispatchers.IO) {
+                                Planning.toggleDay(
+                                    c.store, m.recipe.id, m.recipe.title, p.id, d, m.monday.toString(), m.monday.plusDays(6).toString(),
+                                    occasion.takeIf { it in slots } ?: slots.firstOrNull() ?: occasion,
+                                )
+                            }
+                            UndoBus.offer("${if (on) "Removed ${p.name} from" else "Planned ${p.name} for"} ${Dates.day(day)}", id)
+                        }
+                    }
+                    val kcal = w?.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
+                    Text(
+                        when {
+                            !m.planned -> "Not planned this week. Tap a day to add it."
+                            w == null -> "${p.name} isn't eating this one"
+                            else -> "${p.name} eats ${kcal?.let { "$it kcal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
+                        },
+                        Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // Guests on this week's meals eat it too, so they're listed like everyone. Who they are is set on the Day screen: read-only here.
+                if (!m.isDrink) m.week.filter { w -> members.none { it.id == w.personId } }.forEach { w ->
+                    DaysRow(m.avatar(w.personId), m.household.person(w.personId)?.name ?: "A guest", m.monday, w.days, null)
+                    val kcal = w.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
+                    Text(
+                        "${m.household.person(w.personId)?.name ?: "A guest"} (guest) eats ${kcal?.let { "$it kcal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}",
+                        Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                OutlinedButton(onClick = { weighing = true }, Modifier.align(Alignment.CenterHorizontally)) {
+                    Icon(Icons.Outlined.Scale, null); Box(Modifier.size(8.dp)); Text("Portion a cooked batch")
+                }
+                // Ferments, cures and starters take days: they're tracked as a batch in progress.
+                if (m.recipe.process != null) androidx.compose.material3.Button(onClick = { startingBatch = true }, Modifier.align(Alignment.CenterHorizontally)) {
+                    Icon(Icons.Outlined.Science, null); Box(Modifier.size(8.dp)); Text("Start batch")
                 }
 
                 // Nutrients for each person's portion, this phone's person first. How to portion it folds out under each.
@@ -599,14 +603,65 @@ fun RecipeDetailScreen(
                     Text("Nutrients", style = MaterialTheme.typography.titleLarge)
                     if (m.entry == null) {
                         Text("Portioned for", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val shown = if (asked || m.plannedAt.isEmpty()) setOf(occasion) else m.plannedAt
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            m.household.occasionsOn(date).forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
+                            m.household.occasionsOn(date).forEach { (id, label) -> FilterChip(id in shown, { occasion = id; asked = true }, label = { Text(label) }) }
                         }
                     }
                     ThisPhone.first(m.portions?.portions.orEmpty(), m.me) { it.attendee.personId }.forEach { p ->
                         PersonNutrients(p, m, precise, onPrecise = { precise = it })
                     }
                     m.problems.forEach { Text(describe(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+                // How it's filed and cooked, set once and seldom changed: folded, with what it's set to in view.
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth().clickable { settingUp = !settingUp }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Recipe settings", style = MaterialTheme.typography.titleLarge)
+                        Text("${m.category.label} · ${m.recipe.prep.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(if (settingUp) "Hide" else "Change", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+                if (settingUp) {
+                    FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("For", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleSmall)
+                        MealCategory.entries.forEach { k ->
+                            FilterChip(m.category == k, {
+                                scope.launch {
+                                    val ids = withContext(Dispatchers.IO) { Categories.set(c.store, listOf(m.recipe.id), k) }
+                                    UndoBus.offer("Filed under ${k.label}", ids.lastOrNull())
+                                }
+                            }, label = { Text(k.label, maxLines = 1, softWrap = false) })
+                        }
+                    }
+                    Text(
+                        (if (m.categorySet) "" else "Guessed from the title. ") + "Only where it shows when browsing: plan it for any meal and it's portioned for that meal.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    // Prepped in bulk (cooked once, eaten over days), made fresh (cooked each time) or ready to eat (nothing to make).
+                    val styles = listOf(
+                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK to "In bulk",
+                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH to "Made fresh",
+                        io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT to "Ready to eat",
+                    )
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        styles.forEachIndexed { i, (style, label) ->
+                            SegmentedButton(m.recipe.prep == style, {
+                                if (m.recipe.prep != style) scope.launch {
+                                    val id = withContext(Dispatchers.IO) { c.store.commit("${style.label}: ${m.recipe.title}", listOf(Change.SetRecipePrep(m.recipe.id, style))) }
+                                    UndoBus.offer("${m.recipe.title}: ${style.label.lowercase()}", id)
+                                }
+                            }, SegmentedButtonDefaults.itemShape(i, styles.size)) { Text(label, maxLines = 1, softWrap = false) }
+                        }
+                    }
+                    Text(
+                        when (m.recipe.prep) {
+                            io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH -> "Cooked each day it's eaten: never boxed up ahead or added to a prep session."
+                            io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT -> "Nothing to cook or prepare, like something eaten straight from the pack: never in a prep session or boxed up. It comes out of the Kitchen when it's eaten."
+                            io.github.wellnoted.batchwise.core.recipe.PrepStyle.BULK -> "Cooked once and eaten over the days it's planned, from containers."
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 // Room to scroll the last lines out from under the mic.
                 androidx.compose.foundation.layout.Spacer(Modifier.size(96.dp))
@@ -626,8 +681,8 @@ fun RecipeDetailScreen(
             onEat = { eating = false; finishSingle(m, true) }, onSave = { eating = false; finishSingle(m, false) },
         )
         if (weighing) {
-            val byPortion = m.week.isNotEmpty() && m.week.all { it.portion != null }
-            val shares = m.week.ifEmpty { members.map { PersonWeek(it.id, emptyList(), 1, null) } }.map { w ->
+            val byPortion = m.cooking.isNotEmpty() && m.cooking.all { it.portion != null }
+            val shares = m.cooking.ifEmpty { members.map { PersonWeek(it.id, emptyList(), 1, null) } }.map { w ->
                 val kcal = if (byPortion) w.portion!!.solution.rounded().nutrients.kcal else m.targets[w.personId] ?: 1.0
                 CookedSplit.Share(w.personId, w.containers.coerceAtLeast(1), kcal)
             }
@@ -636,14 +691,13 @@ fun RecipeDetailScreen(
                 if (byPortion) "Split by each person's portion calories." else "Split by each person's calorie target for this meal" +
                     if (!m.portionable) ", since this recipe has no nutrition yet." else ".",
                 m.units, onDismiss = { weighing = false },
-                // Cooked outside a prep session: the week's planned meals from today, or the whole recipe as shared containers.
+                // Cooked outside a prep session: the planned meals of this batch, or the whole recipe as shared containers.
                 save = PortionSave("Add to the kitchen") { grams, eatingNow, whole ->
                     weighing = false
                     scope.launch {
                         val today = Dates.today().toString()
                         val (id, made) = withContext(Dispatchers.IO) {
-                            val entries = c.store.planEntries(today, m.monday.plusDays(6).toString())
-                                .filter { (it.source as? MealSource.FromRecipe)?.recipeId == m.recipe.id && it.cookedOn == null }
+                            val entries = openMeals(c.store, m)
                             val plan = if (entries.isNotEmpty()) {
                                 Cook.withEatingNow(Cook.plan(c.store, c.catalog, entries.map { it.id }, today, grams?.let { mapOf(m.recipe.id to it) }.orEmpty(), if (whole) setOf(m.recipe.id) else emptySet()), eatingNow, entries, today)
                             } else Cook.planUnplanned(c.store, c.catalog, m.recipe, today, eatingNow.size, whole = whole, cookedGrams = grams)
@@ -700,16 +754,18 @@ private fun ActionTile(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 
 /** An avatar and the week's seven days, filled where this person eats the recipe. Tapping a day toggles it. */
 @Composable
-private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>, onToggle: ((LocalDate) -> Unit)?) {
+private fun DaysRow(avatar: String, name: String, monday: LocalDate, days: List<String>, onToggle: ((LocalDate) -> Unit)?) {
     val primary = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Avatar(avatar, 40)
+        Avatar(avatar, 40, says = name)
         Box(Modifier.size(4.dp))
         (0L..6L).forEach { d ->
             val day = monday.plusDays(d)
             val on = day.toString() in days
             Box(
-                Modifier.size(34.dp).clip(CircleShape).then(if (onToggle != null) Modifier.clickable { onToggle(day) } else Modifier).then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
+                Modifier.size(34.dp).clip(CircleShape).then(if (onToggle != null) Modifier.toggleable(on, role = androidx.compose.ui.semantics.Role.Checkbox) { onToggle(day) } else Modifier)
+                    .semantics(mergeDescendants = true) { contentDescription = "$name, ${Dates.day(day)}"; if (onToggle == null) stateDescription = if (on) "Eats it" else "Doesn't eat it" }
+                    .then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
@@ -796,7 +852,10 @@ private fun PersonNutrients(p: AttendeePortion, m: DetailModel, precise: Boolean
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (largeText()) {
+                MacroPie(n, Modifier.size(104.dp))
+                MacroLegend(n, Modifier.fillMaxWidth())
+            } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 MacroPie(n, Modifier.size(if (mine) 104.dp else 88.dp))
                 MacroLegend(n, Modifier.weight(1f))
             }

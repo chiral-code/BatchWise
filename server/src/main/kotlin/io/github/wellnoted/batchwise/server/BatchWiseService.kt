@@ -30,7 +30,9 @@ import io.github.wellnoted.batchwise.core.inventory.InventoryMigration
 import io.github.wellnoted.batchwise.core.inventory.HomemadeBeans
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.UpcomingPrep
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
+import io.github.wellnoted.batchwise.core.planning.MealsToBuy
 import io.github.wellnoted.batchwise.core.planning.PlanPantry
 import io.github.wellnoted.batchwise.core.planning.PlannedLeftover
 import io.github.wellnoted.batchwise.core.planning.PlanGenerator
@@ -72,10 +74,14 @@ import io.github.wellnoted.batchwise.core.state.SyncBatch
 import io.github.wellnoted.batchwise.core.state.SyncChanges
 import io.github.wellnoted.batchwise.core.state.SyncConflict
 import io.github.wellnoted.batchwise.core.state.SyncEvent
+import io.github.wellnoted.batchwise.core.state.SyncKnown
+import io.github.wellnoted.batchwise.core.state.SyncPosition
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.state.SyncPushResult
 import io.github.wellnoted.batchwise.core.state.SyncPhotos
 import io.github.wellnoted.batchwise.core.state.SyncSnapshot
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Change
@@ -404,6 +410,9 @@ class BatchWiseService(
 
     private fun now() = clock.instant().toString()
 
+    /** The time a change made now is recorded at. */
+    fun nowInstant(): String = now()
+
     /**
      * The household's time zone: the one it set, else the server's own zone, else UTC. Every "today" and "now"
      * that stamps or compares a household date goes through here, never the JVM default or UTC directly.
@@ -607,8 +616,28 @@ class BatchWiseService(
     suspend fun syncSnapshot(principal: Principal): SyncSnapshot {
         requireDevice(principal)
         val (seq, s) = store.versioned()
-        return SyncSnapshot(seq, s.library, s.data)
+        val at = position(seq)
+        return SyncSnapshot(seq, s.library, s.data, at.firstId, at.afterId)
     }
+
+    /** Where the history stands, with the ids a device checks its position [after] by. */
+    fun position(after: Long): SyncPosition {
+        val index = store.auditIndex
+        return SyncPosition(index.lastOrNull()?.seq ?: 0, index.firstOrNull()?.id, index.lastOrNull { it.seq <= after }?.takeIf { it.seq == after }?.id)
+    }
+
+    /** Which of a device's edits are in the history, for a device whose position no longer fits it. */
+    fun syncKnown(principal: Principal, ids: List<String>): SyncKnown {
+        requireDevice(principal)
+        val asked = ids.toSet()
+        return SyncKnown(seenEdits().filterKeys { it in asked })
+    }
+
+    /** Every edit id in the history, with the event it's in. */
+    private fun seenEdits(): Map<String, Long> = store.auditIndex.flatMap { e -> e.batchIds.map { it to e.seq } }.toMap()
+
+    /** One push at a time, so a device that gives up waiting and sends again finds the first push's edits in the history. */
+    private val pushing = Mutex()
 
     /** Which photo the server has for each recipe: the small read behind a phone's "check photos". */
     suspend fun syncPhotos(principal: Principal): SyncPhotos {
@@ -626,11 +655,14 @@ class BatchWiseService(
     /**
      * Applies batches a device made offline. Each batch is checked against
      * events after the device's [baseSeq] that came from elsewhere and touched
-     * the same records. Then the last writer wins by timestamp: a newer device
-     * batch applies, and an older one is skipped and reported, so the device
-     * can show it and re-pull.
+     * the same records. Then the last writer wins by timestamp, record by
+     * record: what the server has newer is left out, reported, and comes back
+     * with the pull that follows. A batch whose changes depend on each other
+     * ([independent]) is skipped whole instead. An edit the history already
+     * has ([SyncBatch.parts]) isn't applied again: its batch is answered with
+     * the event it became.
      */
-    suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult {
+    suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult = pushing.withLock {
         requireDevice(principal)
         val conflicts = mutableListOf<SyncConflict>()
         val accepted = mutableListOf<FileStore.Pending>()
@@ -638,24 +670,54 @@ class BatchWiseService(
         // Only other devices' events count as conflicts, so batches in this push can't conflict with each other.
         val others = store.auditIndex.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId }
         val now = snapshot
-        push.batches.forEachIndexed { i, batch ->
-            require(batch.changes.isNotEmpty()) { "batch $i is empty" }
+        val seen = if (push.batches.any { it.parts.isNotEmpty() }) seenEdits() else emptyMap()
+        // One per batch that isn't skipped: the event it's already in, or null for the next one committed below.
+        val events = mutableListOf<Long?>()
+        push.batches.forEachIndexed { i, sent ->
+            require(sent.changes.isNotEmpty()) { "batch $i is empty" }
+            require(sent.parts.isEmpty() || sent.parts.sumOf { it.changes } == sent.changes.size) { "batch $i has parts that don't add up to its changes" }
+            val batch = withoutSeen(sent, seen)
+            if (batch == null) {
+                events += sent.parts.maxOf { seen.getValue(it.id) }
+                return@forEachIndexed
+            }
             // Mergeable changes (one can used, a level set) apply on top of whatever else happened.
             val keys = batch.changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
             val touching = others.filter { it.keys.any(keys::contains) }
             val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
-            val newest = touching.maxByOrNull { it.at }
-            if (newest != null && newest.at > batch.at) {
+            val newer = touching.filter { it.at > batch.at }.flatMap { it.keys.filter(keys::contains) }.toSet()
+            val changes = if (newer.isEmpty()) batch.changes else batch.changes.filter { c -> c.keys(now).none(newer::contains) }
+            if (newer.isNotEmpty() && (changes.isEmpty() || !independent(batch.changes))) {
                 conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id })
                 return@forEachIndexed
             }
-            if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
+            if (touching.isNotEmpty()) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id }, leftOut = newer.toList())
             // Older apps write whole items without the process field, and whole recipes without prep; keep both.
-            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(batch.changes, now), now), batch.at, push.deviceId)
+            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(changes, now), now), batch.at, push.deviceId, batch.parts.map { it.id })
+            events += null
         }
-        val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
-        return SyncPushResult(applied, conflicts, store.lastSeq)
+        val committed = (if (accepted.isEmpty()) emptyList() else store.commitAll(accepted)).iterator()
+        SyncPushResult(events.map { it ?: committed.next().seq }, conflicts, store.lastSeq)
     }
+
+    /** [batch] without the edits in [seen], or null when that's all of them. */
+    private fun withoutSeen(batch: SyncBatch, seen: Map<String, Long>): SyncBatch? {
+        if (batch.parts.none { it.id in seen }) return batch
+        var from = 0
+        val fresh = batch.parts.map { p -> p to batch.changes.subList(from, from + p.changes).also { from += p.changes } }.filter { (p, _) -> p.id !in seen }
+        return if (fresh.isEmpty()) null else batch.copy(changes = fresh.flatMap { it.second }, parts = fresh.map { it.first })
+    }
+
+    /**
+     * Whether each of [changes] stands on its own, so leaving one out doesn't spoil the rest: a plan of many meals, an
+     * import of many recipes, or a plan taken off again. Anything mixed may be one act, like moving a meal (off one day,
+     * onto another) or cooking (food taken, boxes made), and is kept together.
+     */
+    private fun independent(changes: List<Change>): Boolean = listOf<(Change) -> Boolean>(
+        { it is Change.UpsertPlanEntry },
+        { it is Change.DeletePlanEntry },
+        { it is Change.UpsertRecipe || it is Change.UpsertFood || it is Change.SetRecipeImage },
+    ).any(changes::all)
 
     /**
      * Whole-recipe writes from a device that would turn a fresh recipe back
@@ -1453,7 +1515,7 @@ class BatchWiseService(
         require(people.isNotEmpty()) { "no people given" }
         val recipe = recipe(recipeId)
         val ids = people.distinct().sorted()
-        val entries = days.map(::requireIsoDate).distinct().sorted().map { d -> PlanEntry.ofRecipe(d, occasionId, recipe.id, ids.map { Attendee(it) }) }
+        val entries = days.map(::requireIsoDate).distinct().sorted().map { d -> PlanEntry.ofRecipe(d, occasionId, recipe.id, ids.map { Attendee(it) }) }.let { CookDays.asBatch(it) { recipe } }
         // Anyone of these people already planned in a slot under another grouping is moved out of it, as set_meal would.
         val replaced = snapshot.data.plan.filter { e ->
             e.date in entries.map { it.date } && e.occasionId == occasionId && e.attendees.any { it.personId in ids } && entries.none { it.id == e.id }
@@ -1500,17 +1562,22 @@ class BatchWiseService(
      * The list for meals planned from [from] to [to], plus hand-added items
      * and regulars running low. With [subtractInventory], what's at home
      * offsets recipe needs (see core InventoryStock) and meals already cooked
-     * are left out, since their ingredients are used.
+     * are left out, since their ingredients are used. So are meals on days already gone, and a batch is
+     * bought whole with the dates it's cooked on (see core [MealsToBuy]).
      */
     fun shoppingList(from: IsoDate, to: IsoDate, subtractInventory: Boolean = true, scope: PlanScope = PlanScope.Home): PlanShoppingList {
         val s = snapshot
         val problems = mutableListOf<PlanProblem>()
         val planned = plan(from, to, scope)
-        val entries = if (subtractInventory) planned.filter { it.cookedOn == null } else planned
+        val (first, last) = CookDays.window(from, to)
+        val recipes = s.library.recipes.associateBy { it.id }
+        val around = plan(first, last, scope)
+        val picked = MealsToBuy.pick(around, from, to, today(), recipes::get, s.data.eaten.map { it.entryId }.toSet())
+        val entries = if (subtractInventory) picked.meals else planned
         // A trip is away from the household's kitchen: its list is its meals and its own hand-added items, with nothing
         // taken off for what's at home, and none of the household's hand-added items or regulars.
         val atHome = scope == PlanScope.Home
-        val demands = calculator(s).demands(entries, problems) +
+        val demands = calculator(s).demands(entries, problems, CookDays.usedOn(around, today(), recipes::get)) +
             s.data.extras.filter { it.isOn(scope) && it.appliesTo(from, to) }.map { it.toDemand() } +
             (if (atHome) InventoryStock.restockDemands(s.data.inventory, s.data.ingredientMatches) else emptyList())
         val catalog = catalog(s)
@@ -1520,8 +1587,8 @@ class BatchWiseService(
         val list = ShoppingListBuilder(catalog).build(
             beans.demands, s.data.household.routing, stock, s.data.household.products, subtractInventory = subtractInventory,
         ).copy(homeCooked = beans.lines)
-        val cooked = planned.size - entries.size
-        val notes = if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()
+        val cooked = if (subtractInventory) planned.count { it.cookedOn != null } else 0
+        val notes = (if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()) + (if (subtractInventory) picked.notes(to) else emptyList())
         return PlanShoppingList(list, problems, notes)
     }
 

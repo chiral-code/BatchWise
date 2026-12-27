@@ -76,6 +76,20 @@ class CookabilityTest {
     }
 
     @Test
+    fun closestPutsTheFewestMissingFirstThenWhatUsesTheMostOfWhatsHere() {
+        fun line(name: String) = omelette.ingredients.first().copy(name = name, foodId = null)
+        val none = omelette.copy(id = "none", title = "A test stew", ingredients = listOf(line("Saffron"), line("Squid"), line("Fennel")))
+        val someHere = omelette.copy(id = "some", title = "B test stew", ingredients = none.ingredients + omelette.ingredients)
+        val all = listOf(wraps, none, someHere)
+        assertTrue(Cookability.rank(all, pantry()).isEmpty())
+        // Three missing each, but one uses the eggs and spinach; the wraps are four short.
+        val closest = Cookability.closest(all, pantry())
+        assertEquals(listOf("some", "none", "wraps"), closest.map { it.recipeId })
+        assertTrue(closest.all { it.readiness == Readiness.NOT_READY })
+        assertEquals(2, Cookability.closest(all, pantry(), limit = 2).size)
+    }
+
+    @Test
     fun servingsScaleTheNeedAndNamesMatchUnlinkedLines() {
         // For one serving the single can is enough.
         assertEquals(Readiness.READY, pantry().check(burritoBowls, servings = 1.0).readiness)

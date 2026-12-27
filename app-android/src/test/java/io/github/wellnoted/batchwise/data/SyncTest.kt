@@ -164,6 +164,36 @@ class SyncTest {
         syncA.sync()
         assertTrue(a.planEntries("2026-10-21", "2026-10-21").isEmpty())
     }
+
+    @Test
+    fun oneClashKeepsTheRestOfThePlanOnBothPhones() = runBlocking {
+        val (a, syncA) = phone("phone-a")
+        a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        a.commit("Import", listOf(Change.UpsertRecipe(bowl), Change.UpsertRecipe(bowl.copy(id = "r-2", title = "Other Bowl"))))
+        syncA.sync()
+        val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
+        syncB.sync()
+        a.commit("Create plan", (1..14).map { Change.UpsertPlanEntry(dinner("2026-11-%02d".format(it))) })
+        b.commit("Plan dinner", listOf(Change.UpsertPlanEntry(dinner("2026-11-03", "r-2"))))
+        syncB.sync()
+        val report = syncA.sync()
+        assertTrue(report.conflicts.single().contains("except for 1 thing"), report.conflicts.toString())
+        syncB.sync()
+        val server = service.snapshot.data.plan.sortedBy { it.date }
+        assertEquals(14, server.size)
+        assertEquals("r-2", (server[2].source as MealSource.FromRecipe).recipeId)
+        assertEquals(server, a.planEntries("2026-11-01", "2026-11-14").sortedBy { it.date })
+        assertEquals(server, b.planEntries("2026-11-01", "2026-11-14").sortedBy { it.date })
+    }
+
+    @Test
+    fun syncsThatOverlapSendAnEditOnce() = runBlocking {
+        val (a, _) = phone("phone-a")
+        a.commit("Import", listOf(Change.UpsertRecipe(bowl)))
+        val clients = List(4) { SyncClient(a, HttpTransport("http://127.0.0.1:$port", token), "phone-a") }
+        clients.map { c -> kotlin.concurrent.thread { c.sync() } }.forEach { it.join() }
+        assertEquals(listOf("Import"), service.store.auditIndex.map { it.summary })
+    }
 }
 
 /** A store whose clock starts at [start] and ticks a second per read. */

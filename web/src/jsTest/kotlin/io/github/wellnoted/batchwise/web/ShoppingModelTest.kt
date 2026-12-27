@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.web
 
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,9 +31,10 @@ class ShoppingModelTest {
     }
 
     private val list = """{"stores":{"walmart":{"Produce":[
-        {"key":"spinach","name":"Spinach","buy":"1 bag","foodId":"spinach","pantryCheck":false},
+        {"key":"spinach","name":"Spinach","buy":"1 bag","foodId":"spinach","pantryCheck":false,"purchase":{"name":"Spinach","foodId":"spinach","quantity":{"amount":300.0,"unit":"G"}}},
         {"key":"paper towels","name":"Paper towels","extraIds":["x1"]}],
-      "Canned":[{"key":"beans","name":"Black beans","need":"2 cans","foodId":"beans","atHome":["1 opened at home"]}]}},
+      "Canned":[{"key":"beans","name":"Black beans","need":"2 cans","foodId":"beans","atHome":["1 opened at home"],"purchase":{"name":"Black beans","foodId":"beans","quantity":{"amount":2.0,"unit":"CAN"}}},
+        {"key":"salt","name":"Salt","pantryCheck":true}]}},
       "coveredByInventory":["Rice"],"problems":[]}"""
 
     private fun server() = Server().apply {
@@ -48,7 +50,7 @@ class ShoppingModelTest {
         val model = ShoppingModel(BatchWiseApi(s), "2026-11-04", checks)
         model.load()
         assertEquals("/api/shopping-list?from=2026-11-02&to=2026-11-08", s.calls.last().second)
-        assertEquals(listOf("Spinach", "Paper towels", "Black beans"), model.lines.map { it.third.name })
+        assertEquals(listOf("Spinach", "Paper towels", "Black beans", "Salt"), model.lines.map { it.third.name })
 
         model.toggle("spinach")
         assertEquals(setOf("spinach"), checks.saved["bw-checked:2026-11-02:2026-11-08"])
@@ -77,12 +79,17 @@ class ShoppingModelTest {
         assertEquals("Dish soap", extra["name"]!!.jsonPrimitive.content)
         assertNull(extra["note"], "an empty note isn't sent")
 
-        model.toggle("spinach"); model.toggle("beans")
+        model.toggle("spinach"); model.toggle("beans"); model.toggle("salt")
+        s.answers["POST /api/inventory/purchases"] = HttpResult(200, """{"status":"applied","changes":[],"auditId":"bought"}""")
         assertTrue(model.putAwayChecked())
         val bought = Json.parseToJsonElement(s.calls.last { it.second == "/api/inventory/purchases" }.third!!).jsonObject["items"]!!.jsonArray
         assertEquals(listOf("Spinach", "Black beans"), bought.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+        assertEquals(listOf("300 G", "2 CAN"), bought.map { b -> b.jsonObject["quantity"]!!.jsonObject.let { "${it["amount"]!!.jsonPrimitive.double.toInt()} ${it["unit"]!!.jsonPrimitive.content}" } }, "in the amounts bought")
         assertTrue(model.checked.isEmpty(), "put-away lines are unchecked")
         assertFalse(model.putAwayChecked(), "nothing checked, nothing to do")
+        model.undo()
+        assertTrue(s.calls.any { it.second == "/api/audit/bought/undo" })
+        assertEquals(setOf("spinach", "beans", "salt"), model.checked, "and checked off again, since they're still in the bags")
     }
 
     @Test

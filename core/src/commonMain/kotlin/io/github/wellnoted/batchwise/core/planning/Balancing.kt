@@ -312,7 +312,7 @@ object Balancing {
                     if (!(eatenIt || a.amounts.isNotEmpty() || fixed) || (a.servings == 1.0 && a.amounts.isEmpty() && !fixed)) continue
                     val recipeId = when (src) {
                         is MealSource.FromRecipe -> src.recipeId
-                        is MealSource.Leftover -> inventory.firstOrNull { it.id == src.inventoryItemId }?.recipeId
+                        is MealSource.Leftover -> io.github.wellnoted.batchwise.core.inventory.Leftovers.recipeOf(src, inventory)
                         else -> null
                     } ?: continue
                     val one = e.copy(source = MealSource.FromRecipe(recipeId), attendees = listOf(a))

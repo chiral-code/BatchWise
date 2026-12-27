@@ -2455,7 +2455,7 @@ object BatchWiseMcp {
                 schema = { prop("apply", "boolean", "Save the links (default true); false previews") },
             ) { a -> ApiJson.encodeToJsonElement(LinkReport.serializer(), service.linkInventory(p, a.bool("apply") != false)) },
             ToolDef(
-                "build_shopping_list", "Shopping list for all meals planned between two dates (past days allowed), minus inventory, plus items added by hand (add_to_list), grouped by store and aisle.",
+                "build_shopping_list", "Shopping list for the meals planned between two dates, minus inventory, plus items added by hand (add_to_list), grouped by store and aisle. Meals on days already past are left out unless all the dates are past. A batch is bought whole with the dates it's cooked on. notes says what was left out or added for that.",
                 Domain.LISTS, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")

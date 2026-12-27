@@ -60,7 +60,46 @@ back in the feed and re-apply idempotently, because changes are whole-record
 upserts.
 
 Order on each sync: push the outbox, then pull. Do it on app start, after
-local edits (debounced), and on a periodic WorkManager job.
+local edits (debounced), each time the app comes into view (unless one ran in the
+last minute), and on a periodic WorkManager job. One sync runs at a time in the app.
+
+### A push whose answer gets lost
+
+Each batch in the outbox has an id, made up once on the device. A push says which of them each sent batch is made of
+(several small ones with the same summary go as one):
+
+```jsonc
+{ "summary": "Use a can", "at": "…", "changes": [ … 3 changes … ],
+  "parts": [ { "id": "4f…", "changes": 1 }, { "id": "a0…", "changes": 2 } ] }
+```
+
+The server keeps the ids with the event (`batchIds` in `audit.jsonl`, also after a rotation). When an id comes again, its
+changes are left out, and a batch with nothing else in it is answered with the event it became the first time. So a phone
+that never heard back can send the push again and nothing counts twice. Batches without `parts`, from older apps, are
+applied each time they come. An older server ignores `parts`.
+
+### A backup restored in the app
+
+Restoring a backup file in BatchWise ([SERVER.md](SERVER.md#backups)) is one ordinary change on the server, so phones
+receive it like any other and nothing below applies. A phone sends what it still has waiting before it asks for a restore,
+so its own edits don't land on top of it. Edits waiting on other phones are sent when those phones next sync, after the restore.
+
+### A server's data folder restored from a backup, or replaced
+
+`GET /api/sync/head?after=<lastSeq>` also returns `firstId` and `afterId`, the ids of the server's first event and of the
+event numbered `after`. The phone keeps the ids it knows for the same two and compares them at the start of every sync:
+
+| What it finds | What it means | What the phone does |
+| --- | --- | --- |
+| `lastSeq` isn't behind the phone's, and `afterId` is the event the phone has | Nothing changed | Syncs as usual |
+| Otherwise, with the same `firstId` | The server was restored from a backup | Asks `POST /api/sync/known` which of its batches the server still has, pushes the ones it lost, then takes a fresh snapshot |
+| `lastSeq` is 0 | The server has no history | Copies its whole household to the server |
+| Otherwise | It's another server | Pulls that server's whole feed on top of what it has. What only this phone has stays on this phone |
+
+A phone can only send back its own changes. After a restore, sync **every** phone once, so each returns what it made since
+the backup. What assistants or the browser changed after the backup is only on the phones until then, and is gone once
+they've synced. The sync screen says when any of this happened. An older server sends no ids, so the phone only notices
+when the server is behind it.
 
 ## Change kinds a device doesn't know
 
@@ -73,8 +112,12 @@ a `kind` it has never heard of decodes as `Change.Unknown`, which keeps the whol
   version of BatchWise were skipped (kinds)", so the sync screen shows what to update for.
 - **Outbox.** A stored batch holding an unknown kind is still read, and goes out as it was stored (same kind, same fields).
   Nothing queued on the phone is dropped, rewritten or sent twice. If the server doesn't know that kind either, it refuses
-  the push with HTTP 400. The phone then sends the other batches and keeps the ones holding an unknown kind queued (unmarked,
-  so they go out in a later sync once the server or the app is updated), and says so in the sync report.
+  the push with HTTP 400, and the same happens when the phone is ahead of the server and sends a kind of its own the server
+  hasn't got. The phone sends the push again in halves until it finds the batches at fault. Those stay queued (unmarked, so
+  they go out in a later sync once the server is updated), with any later batch that touches the same records behind them.
+  Everything else goes out, the pull still runs, and the sync report says how many are waiting.
+- A held batch goes out with the `baseSeq` the phone was at when it was first held, so the server still compares it with
+  what others changed while it waited.
 - Only an unknown *kind* is tolerated. A known kind with a missing or invalid field still fails, since that is a mistake
   rather than a newer version.
 - The server does not use `ChangeJson`: a phone that pushes a kind the server can't read gets an error, so nothing is
@@ -178,8 +221,9 @@ Resolution is **last writer wins per record**, by `at`:
 
 | Case | Outcome | `winner` |
 | --- | --- | --- |
+| Some records in the batch are newer on the server, and its changes stand on their own (all planned meals, all meals taken off, or all recipes, foods and recipe photos) | Those records are left out and the rest applies | `"device"`, with the records in `leftOut` |
 | The batch is newer than every conflicting event | It applies | `"device"` |
-| The batch is older | It's skipped, and the device's local copy is overwritten by the pull that follows | `"server"` |
+| The batch is older on some record, and its changes belong together (a moved meal, a cook) or none are left | It's skipped, and the device's local copy is overwritten by the pull that follows | `"server"` |
 
 Both cases are reported, so the app can say "Ande changed Tuesday's dinner;
 your edit from 9:00 was replaced".

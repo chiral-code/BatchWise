@@ -105,6 +105,21 @@ class ShoppingListTest {
     }
 
     @Test
+    fun usdaFoodsAreListedByTheNameTheHouseholdUses() {
+        fun usda(id: Int, name: String) = Fixtures.chicken.copy(id = "usda:$id", name = name, storeSection = null)
+        val coffee = usda(1, "Beverages, coffee, brewed, prepared with tap water")
+        val oats = usda(2, "Cereals, oats, regular and quick, not fortified, dry")
+        val catalog = io.github.wellnoted.batchwise.core.food.MapFoodCatalog(listOf(coffee, oats, Fixtures.chicken))
+        fun name(foodId: String, vararg names: String) = ShoppingListBuilder(catalog)
+            .build(names.map { Demand(it, foodId, Quantity(50.0, MeasureUnit.G)) }, rules).items.single().name
+
+        assertEquals("Coffee", name(coffee.id, "coffee"))
+        assertEquals("Rolled oats", name(oats.id, "old-fashioned oats", "rolled oats, uncooked", "Rolled oats"), "the one used most")
+        assertEquals("Oats", name(oats.id, "Rolled oats", "oats"), "the shortest when they tie")
+        assertEquals(Fixtures.chicken.name, name(Fixtures.chicken.id, "chicken, cubed"), "a food the household named keeps its name")
+    }
+
+    @Test
     fun countProductsRoundByCount() {
         val list = builder.build(
             listOf(Demand("Eggs", "egg", Quantity(14.0, MeasureUnit.ITEM))),

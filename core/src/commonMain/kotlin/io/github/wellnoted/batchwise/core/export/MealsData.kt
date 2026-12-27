@@ -84,6 +84,8 @@ class MealsData(
             system: UnitSystem = UnitSystem.US,
             eaten: Map<String, Set<String>> = emptyMap(),
             leftoverName: (String) -> String? = { null },
+            /** The recipe a leftover container is from, for meals planned before it was kept with them. */
+            leftoverRecipe: (String) -> String? = { null },
         ): MealsData {
             val order = household.dayTemplates.flatMap { it.occasions }.map { it.id }.distinct()
             val labels = household.dayTemplates.flatMap { it.occasions }.associate { it.id to it.label }
@@ -93,15 +95,17 @@ class MealsData(
             val meals = mutableListOf<MealRow>()
             val lines = mutableListOf<LineRow>()
             for (e in entries) {
+                // The recipe a leftover meal is from, which it's portioned as.
+                val of = (e.source as? MealSource.Leftover)?.let { it.recipeId ?: leftoverRecipe(it.inventoryItemId) }
                 val title = when (val s = e.source) {
                     is MealSource.FromRecipe -> recipe(s.recipeId)?.title ?: "Missing recipe"
                     is MealSource.External -> s.name
-                    is MealSource.Leftover -> leftoverName(s.inventoryItemId) ?: "Leftovers"
+                    is MealSource.Leftover -> of?.let { recipe(it)?.title } ?: leftoverName(s.inventoryItemId) ?: "Leftovers"
                     MealSource.Skip -> "Skipped"
                 }
-                val recipeId = (e.source as? MealSource.FromRecipe)?.recipeId.orEmpty()
+                val recipeId = ((e.source as? MealSource.FromRecipe)?.recipeId ?: of).orEmpty()
                 val ate = eaten[e.id].orEmpty()
-                val portions = runCatching { calc.portions(e) }.getOrNull()
+                val portions = runCatching { calc.portions(if (of == null) e else e.copy(source = MealSource.FromRecipe(of))) }.getOrNull()
                 for (a in e.attendees) {
                     val name = household.person(a.personId)?.name ?: a.personId
                     val rounded = portions?.portions?.firstOrNull { it.attendee.personId == a.personId }?.rounded()

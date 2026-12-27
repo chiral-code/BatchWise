@@ -15,6 +15,9 @@ object IsoDates {
         return (a..b).map(::fromEpochDay)
     }
 
+    /** The Monday of [date]'s week. */
+    fun monday(date: IsoDate): IsoDate = plusDays(date, -daysBetween("1970-01-05", date).mod(7))
+
     // Days since 1970-01-01 in the proleptic Gregorian calendar (H. Hinnant's civil-date algorithms).
     private fun toEpochDay(d: IsoDate): Long {
         var y = d.substring(0, 4).toLong()

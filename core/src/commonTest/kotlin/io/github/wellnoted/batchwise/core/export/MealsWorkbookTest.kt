@@ -70,7 +70,7 @@ class MealsWorkbookTest {
         assertEquals(listOf("Day", "Meal time", "Meal", "Who", "kcal", "Protein g", "Carbs g", "Fat g", "Servings", "Cooked", "Eaten", "Note"), meals.rows[0].map { (it as Cell.Text).value })
         assertEquals(listOf("Thomas"), texts(meals, 3), meals.rows.toString())
         val day = meals.rows[1][0] as Cell.Number
-        assertEquals(NumberFormat.DAY, day.style.format, "a real date, shown like Mon 2 Nov")
+        assertEquals(NumberFormat.DAY, day.style.format, "a real date, shown like Mon, Nov 2")
         assertEquals(46335.0, day.value, "2026-11-09 as a spreadsheet date")
         assertEquals("Dinner", (meals.rows[1][1] as Cell.Text).value)
         assertTrue((meals.rows[1][4] as Cell.Number).value > 300, "calories are a number")

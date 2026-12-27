@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.data
 
 import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.people.Person
@@ -42,6 +43,22 @@ class StoreTest {
         assertTrue(raw.changes_json.contains("\"kind\":\"upsert_plan_entry\""), raw.changes_json)
         assertTrue(raw.inverse_json.contains("\"kind\":\"delete_plan_entry\""), raw.inverse_json)
         assertEquals("[\"plan:2026-10-20:dinner:ande+thomas\"]", raw.keys)
+    }
+
+    @Test
+    fun theLatestPlanChangeSkipsTheKitchenAndWhatsUndone() {
+        val s = memoryStore()
+        assertNull(s.latestPlanChange())
+        val tuesday = s.commit("Plan Tuesday", listOf(Change.UpsertPlanEntry(entry("2026-10-20"))))!!
+        val wednesday = s.commit("Plan Wednesday", listOf(Change.UpsertPlanEntry(entry("2026-10-21"))))!!
+        s.commit("Add rice", listOf(Change.UpsertInventoryItem(InventoryItem("rice", "Rice"))))
+        assertEquals("Add rice", s.latestUndoable()?.summary)
+        assertEquals(wednesday, s.latestPlanChange()?.localId)
+        s.undo(wednesday)
+        assertEquals(tuesday, s.latestPlanChange()?.localId, "neither the undone change nor its undo")
+        s.undo(tuesday)
+        assertNull(s.latestPlanChange())
+        assertEquals(1, s.inventory().size)
     }
 
     @Test

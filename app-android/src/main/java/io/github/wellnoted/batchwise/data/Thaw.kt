@@ -9,6 +9,7 @@ import io.github.wellnoted.batchwise.core.inventory.IsoDateTime
 import io.github.wellnoted.batchwise.core.inventory.ThawPlan
 import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
 import io.github.wellnoted.batchwise.core.inventory.ThawStep
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.state.EatenMark
 import io.github.wellnoted.batchwise.core.state.HouseholdData
@@ -26,16 +27,17 @@ object Thaw {
 
     /**
      * The thaw schedule for [from]..[to]. Loads what core reads: the plan
-     * from today (or [from]) to [to], those entries' recipes, their eaten
-     * marks, the inventory, the household and the match memory.
+     * around today (or [from]) to [to], so batches are whole, the recipes of
+     * the meals in it, their eaten marks, the inventory, the household and the match memory.
      */
     fun load(store: Store, catalog: FoodCatalog, from: IsoDate, to: IsoDate, now: IsoDateTime = now()): ThawSchedule {
         val today = now.take(10)
         val start = minOf(today, from)
         // Thawing is the household's freezer: its own meals, not a trip's.
-        val plan = if (start <= to) store.scopedPlanEntries(start, to, io.github.wellnoted.batchwise.core.household.PlanScope.Home) else emptyList()
-        val recipes = plan.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
-        val eaten = if (start <= to) store.eaten(start, to) else emptySet()
+        val (first, last) = CookDays.window(start, to)
+        val plan = if (start <= to) store.scopedPlanEntries(first, last, io.github.wellnoted.batchwise.core.household.PlanScope.Home) else emptyList()
+        val recipes = plan.filter { it.date in start..to }.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
+        val eaten = if (start <= to) store.eaten(start, last) else emptySet()
         val dates = plan.associate { it.id to it.date }
         val household = store.household() ?: Household()
         val inventory = store.inventory()

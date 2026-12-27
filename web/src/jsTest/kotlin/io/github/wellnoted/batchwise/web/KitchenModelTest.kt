@@ -79,6 +79,36 @@ class KitchenModelTest {
     }
 
     @Test
+    fun aDiscardedBatchCanBeBroughtBack() = runTest {
+        val s = server().apply {
+            answers["GET /api/processes"] = HttpResult(200, "[]")
+            answers["POST /api/processes/k1/discard"] = HttpResult(200, """{"item":{"id":"k1"},"result":{"status":"applied","changes":[],"auditId":"ev1","seq":9}}""")
+        }
+        val model = KitchenModel(BatchWiseApi(s))
+        model.show(KitchenView.BATCHES)
+        val kombucha = ProcessView("k1", "Kombucha", "ferment", "Ferment", 0, 2, day = 9, minDays = 7)
+        model.process(kombucha, "discard")
+        assertEquals("Discarded Kombucha", model.note)
+        assertTrue(model.last.canUndo)
+        model.undo()
+        assertEquals("POST" to "/api/audit/ev1/undo", s.calls.last { it.first == "POST" }.let { it.first to it.second })
+        assertEquals("Undone", model.note)
+        assertFalse(model.last.canUndo)
+
+        // Something else changed it since: the server's reason is shown, and nothing claims to be undone.
+        model.process(kombucha, "discard")
+        s.answers["POST /api/audit/ev1/undo"] = HttpResult(409, """{"error":"later changes touched the same records"}""")
+        model.undo()
+        assertEquals("later changes touched the same records", model.error)
+        assertNull(model.note)
+
+        // A change that only waits for approval is in no history yet.
+        s.answers["POST /api/processes/k1/discard"] = HttpResult(200, """{"status":"proposed","proposalId":"p1","changes":[]}""")
+        model.process(kombucha, "discard")
+        assertFalse(model.last.canUndo)
+    }
+
+    @Test
     fun aShopGoesAwayInOneRequest() = runTest {
         val s = server()
         val model = KitchenModel(BatchWiseApi(s))

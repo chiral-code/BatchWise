@@ -1,11 +1,9 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import kotlinx.coroutines.delay
@@ -32,15 +30,14 @@ import org.jetbrains.compose.web.dom.Ul
 /** Shopping: the list for the days chosen, each store a column of sections. */
 @Composable
 fun ShoppingScreen(model: ShoppingModel, household: Household) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var adding by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var cart by remember { mutableStateOf<CartOutcome?>(null) }
     var asText by remember { mutableStateOf(false) }
     val storeNames = household.stores.associate { it.id to it.name }
     val providers = household.stores.mapNotNull { it.cartProviderId }.toSet()
-    LaunchedEffect(Unit) { model.load() }
-    LaunchedEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
+    LoadEffect(Unit) { model.load() }
 
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
@@ -64,7 +61,7 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
             Button(attrs = { classes("btn", "text"); onClick { model.clearChecks() } }) { Text("Uncheck all") }
         }
     }
-    model.note?.let { Div(attrs = { classes("banner") }) { Text(it) } }
+    ActionBanner(model.last, model.busy) { model.undo() }
     model.error?.let { msg ->
         Div(attrs = { classes("banner", "error", "row") }) {
             Span(attrs = { classes("grow") }) { Text(msg) }
@@ -114,14 +111,14 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
 
 @Composable
 private fun ShopLine(model: ShoppingModel, l: ListLine, store: String, household: Household) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val done = l.key in model.checked
     Li(attrs = { classes("shop-line"); if (done) classes("done") }) {
         Label(attrs = { classes("eat", "grow") }) {
             Input(InputType.Checkbox, attrs = { checked(done); onChange { model.toggle(l.key) } })
             Div {
                 P { Text(l.name) }
-                val detail = listOfNotNull(l.buy ?: l.need, l.atHome.joinToString().takeIf { it.isNotEmpty() }, l.notes.joinToString().takeIf { it.isNotEmpty() }).joinToString(" · ")
+                val detail = listOfNotNull(l.buy ?: l.need, (l.atHome - l.notes.toSet()).joinToString().takeIf { it.isNotEmpty() }, l.notes.joinToString().takeIf { it.isNotEmpty() }).joinToString(" · ")
                 if (detail.isNotEmpty()) P(attrs = { classes("small", "muted") }) { Text(detail) }
                 if (l.pantryCheck) Span(attrs = { classes("chip") }) { Text("Check the pantry first") }
             }
@@ -149,7 +146,7 @@ private fun ShopLine(model: ShoppingModel, l: ListLine, store: String, household
 
 @Composable
 private fun AddExtraDialog(model: ShoppingModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     Dialog("Add to the list", onClose) {
@@ -169,7 +166,7 @@ private fun AddExtraDialog(model: ShoppingModel, onClose: () -> Unit) {
 
 @Composable
 private fun DatesDialog(model: ShoppingModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var from by remember { mutableStateOf(model.from) }
     var to by remember { mutableStateOf(model.to) }
     Dialog("Shopping for", onClose) {

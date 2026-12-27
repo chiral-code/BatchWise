@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         openInboxIf(intent)
         if (savedInstanceState == null) openRecipeFileIf(intent)
+        lifecycle.addObserver(LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) container.onOpened() })
         val crash = CrashLog.last(this)
         setContent(motionRecomposer()) {
             BatchWiseTheme {

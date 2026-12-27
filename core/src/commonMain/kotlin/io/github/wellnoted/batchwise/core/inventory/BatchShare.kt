@@ -148,7 +148,7 @@ data class BatchShare(
          */
         fun eatenFraction(entry: PlanEntry, personId: String, item: InventoryItem, s: Snapshot, catalog: FoodCatalog?, share: Double = 1.0): Double? {
             catalog ?: return null
-            val calc = PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog)
+            val calc = PlanCalculator(s.data.household, { id -> s.library.recipes.firstOrNull { it.id == id } }, catalog, plan = s.data.plan)
             val ep = runCatching { calc.portions(entry) }.getOrNull() ?: return null
             val mine = of(ep, personId, item.copy(quantity = Quantity(1.0, MeasureUnit.ITEM)), catalog) ?: return null
             return mine.fraction * Leftovers.containerShare(share)

@@ -66,7 +66,11 @@ data class WebMe(
 
 /** What changed since `after`: the record keys touched (not the changes themselves) and the pending proposals. */
 @Serializable
-data class SyncHead(val lastSeq: Long, val keys: List<String>, val truncated: Boolean, val pendingProposals: Int)
+data class SyncHead(
+    val lastSeq: Long, val keys: List<String>, val truncated: Boolean, val pendingProposals: Int,
+    /** For a phone checking that its position still fits this history (core SyncPosition). */
+    val firstId: String? = null, val afterId: String? = null,
+)
 
 /**
  * The browser app: its files at `/app/`, and browser sign-in under `/api/web/`.
@@ -235,14 +239,16 @@ object WebRoutes {
                 val after = call.request.queryParameters["after"]?.toLongOrNull() ?: 0
                 val index = service.store.auditIndex
                 val keys = LinkedHashSet<String>()
-                var truncated = false
+                // A position past the end means this server was restored from a backup: anything may have changed.
+                var truncated = after > service.store.lastSeq
                 for (e in index.asReversed()) {
                     if (e.seq <= after) break
                     if (keys.size + e.keys.size > MAX_HEAD_KEYS) { truncated = true; break }
                     keys += e.keys
                 }
                 val pending = service.store.proposals.count { it.status.name == "PENDING" }
-                call.respondJson(HttpStatusCode.OK, SyncHead(service.store.lastSeq, keys.toList(), truncated, pending))
+                val at = service.position(after)
+                call.respondJson(HttpStatusCode.OK, SyncHead(at.lastSeq ?: 0, keys.toList(), truncated, pending, at.firstId, at.afterId))
             }
         }
     }

@@ -71,9 +71,9 @@ class TripModelTest {
         val s = server(Household(people = listOf(thomas, ande)))
         val model = SettingsModel(BatchWiseApi(s))
         model.load()
-        // Thomas isn't travelling, so Ande can't join him.
+        // Thomas isn't traveling, so Ande can't join him.
         assertEquals(false, model.travelWith(ande, thomas))
-        assertTrue(model.error!!.contains("isn't travelling"), model.error)
+        assertTrue(model.error!!.contains("isn't traveling"), model.error)
     }
 
     @Test

@@ -155,7 +155,7 @@ class TripsToolsTest {
             call("set_travel_mode", """{"person":"ande"}""")
             val mixed = call("set_meal", """{"date":"2026-11-10","occasion":"dinner","recipe_id":"bowl","people":["ande","thomas"]}""")
             assertTrue(mixed.isError, mixed.text)
-            assertTrue("travelling" in mixed.text, mixed.text)
+            assertTrue("traveling" in mixed.text, mixed.text)
             assertEquals(0, h.service.snapshot.data.plan.size)
             assertFalse(call("set_meal", """{"date":"2026-11-10","occasion":"dinner","recipe_id":"bowl","people":["thomas","bea"]}""").isError)
         }

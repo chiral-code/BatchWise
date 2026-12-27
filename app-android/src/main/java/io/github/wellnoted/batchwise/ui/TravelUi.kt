@@ -83,7 +83,7 @@ fun TravelSection(personId: String) {
                     )
                 }
                 Switch(tripId != null, { on ->
-                    if (on) run("${p.name} is travelling") { TripChanges.start(h, p.id) }
+                    if (on) run("${p.name} is traveling") { TripChanges.start(h, p.id) }
                     else run("${p.name} is home") { TripChanges.leave(h, p.id) }
                 })
             }
@@ -99,9 +99,9 @@ fun TravelSection(personId: String) {
 
                 val companions = Trips.companions(h, p.id)
                 val joinable = Trips.joinable(h, p.id)
-                Text("Travelling with", style = MaterialTheme.typography.titleSmall)
+                Text("Traveling with", style = MaterialTheme.typography.titleSmall)
                 if (companions.isEmpty() && joinable.isEmpty()) Text(
-                    "Nobody else has travel mode on. When they do, you can say you're travelling together.",
+                    "Nobody else has travel mode on. When they do, you can say you're traveling together.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 ) else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -137,7 +137,7 @@ fun TravelSection(personId: String) {
                 }
                 val saved = h.people.filter { it.kind == PersonKind.FRIEND && it.tripId == null }
                 if (saved.isNotEmpty()) {
-                    Text("Or bring someone you've travelled with before:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Or bring someone you've traveled with before:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         saved.forEach { f -> FilterChip(false, { run("Bring ${f.name} along") { TripChanges.addSaved(h, tripId!!, f.id) } }, label = { Text(f.name) }) }
                     }

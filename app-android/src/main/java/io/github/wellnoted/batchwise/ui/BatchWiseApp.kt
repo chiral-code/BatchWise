@@ -2,7 +2,9 @@ package io.github.wellnoted.batchwise.ui
 
 import android.net.Uri
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Kitchen
@@ -12,6 +14,7 @@ import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -30,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -39,7 +43,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.data.UndoRefused
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.data.EntryView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,11 +81,15 @@ private object Routes {
     fun cook(recipeIds: List<String>, from: String? = null, to: String? = null) = "cook?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
     const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&pickPerson={pickPerson}&quick={quick}"
     const val ALL = "recipes/all"
+    const val SECTION = "recipes/section/{section}/{kind}"
+    fun section(t: SectionTarget) = "recipes/section/${t.section.name}/${t.kind.name}"
     const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}&person={person}"
     const val IMPORT = "import"
     const val REVIEW = "review"
     const val PERSON = "person/{id}"
     const val HISTORY = "history"
+    const val BACKUP = "backup?setup={setup}"
+    fun backup(setup: Boolean = false) = "backup?setup=${if (setup) "1" else ""}"
     const val SYNC = "sync"
     const val PROPOSALS = "proposals"
     const val PRODUCTS = "products"
@@ -102,6 +113,13 @@ private object Routes {
     fun assistant(starter: String? = null, camera: Boolean = false) = "assistant?starter=${q(starter)}&camera=${if (camera) "1" else ""}"
 
     fun pick(t: PickTarget) = "pick?date=${q(t.date)}&occasion=${q(t.occasionId)}&replacing=${q(t.replacing)}&person=${q(t.personId)}"
+}
+
+/** Opens a planned meal's recipe. A leftover meal's opens as the recipe alone: there's nothing to cook or portion for it. */
+private fun NavHostController.openMeal(e: EntryView) {
+    val leftover = e.leftoverOf
+    if (leftover != null) navigate(Routes.detail(leftover))
+    else e.recipeId?.let { navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) }
 }
 
 private fun NavBackStackEntry.arg(name: String): String? = arguments?.getString(name)?.ifEmpty { null }
@@ -156,8 +174,21 @@ fun BatchWiseApp() {
         val t = openCook ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
         FocusBus.openCook.value = null
+        val under = nav.currentBackStackEntry
         // Already in Cooking Mode (the notification was tapped from over the app): nothing to do.
-        if (nav.currentBackStackEntry?.destination?.route != Routes.COOK) nav.navigate(Routes.cook(t.recipeIds, t.from, t.to)) { launchSingleTop = true }
+        if (under?.destination?.route == Routes.COOK) return@LaunchedEffect
+        // Finishing goes back to the prep session or recipe it was started from, which asks how it was portioned, so that's put beneath it when it isn't there.
+        val (from, to) = t.from to t.to
+        if (from != null && to != null) {
+            val there = under?.destination?.route == Routes.PREP && under.arg("from") == from && under.arg("to") == to && under.arg("recipes").orEmpty().split(',').any { it in t.recipeIds }
+            if (!there) nav.navigate(Routes.prep(t.recipeIds, from, to))
+        } else t.recipeIds.firstOrNull()?.let { id ->
+            if (under?.destination?.route != Routes.DETAIL || under.arg("id") != id) {
+                val meal = from?.let { on -> withContext(Dispatchers.IO) { c.store.scopedPlanEntries(on, on).firstOrNull { (it.source as? MealSource.FromRecipe)?.recipeId == id } } }
+                nav.navigate(Routes.detail(id, meal?.date, meal?.occasionId, meal?.id))
+            }
+        }
+        nav.navigate(Routes.cook(t.recipeIds, t.from, t.to)) { launchSingleTop = true }
     }
 
     // A recipe file opened with BatchWise or shared to it.
@@ -178,6 +209,7 @@ fun BatchWiseApp() {
             proposals = { nav.navigate(Routes.PROPOSALS) },
             sync = { nav.navigate(Routes.SYNC) },
             history = { nav.navigate(Routes.HISTORY) },
+            backup = { nav.navigate(Routes.backup()) },
             appearance = { nav.navigate(Routes.APPEARANCE) },
             accessibility = { nav.navigate(Routes.ACCESSIBILITY) },
             balancing = { nav.navigate(Routes.balancing(it)) },
@@ -202,14 +234,24 @@ fun BatchWiseApp() {
                             if (n > 0) BadgedBox(badge = { Badge { Text("$n") } }) { Icon(dest.icon, contentDescription = "$n waiting for approval") }
                             else Icon(dest.icon, contentDescription = null)
                         },
-                        label = { Text(dest.label) },
+                        // One line at any text size: a long label shrinks instead of breaking mid-word.
+                        label = {
+                            Text(
+                                dest.label, maxLines = 1, softWrap = false,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = MaterialTheme.typography.labelMedium.fontSize),
+                            )
+                        },
                     )
                 }
             }
         },
     ) { padding ->
-      CompositionLocalProvider(LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } }) {
-       Column(Modifier.padding(padding)) {
+      CompositionLocalProvider(
+          LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } },
+          LocalOpenSettings provides { nav.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+      ) {
+       // The bars' room is taken here, so the screens' own top bars don't leave it a second time.
+       Column(Modifier.padding(padding).consumeWindowInsets(padding)) {
         // Timers running anywhere show here, on every screen.
         RunningTimersStrip()
         NavHost(nav, startDestination = start, modifier = Modifier.weight(1f)) {
@@ -218,7 +260,14 @@ fun BatchWiseApp() {
                 SetupWizard(rerun, onExit = {
                     if (rerun) nav.popBackStack()
                     else nav.navigate(Destination.Day.route) { popUpTo(Routes.WIZARD) { inclusive = true } }
-                })
+                }, onRestore = { nav.navigate(Routes.backup(setup = true)) })
+            }
+            composable(Routes.BACKUP) { e ->
+                BackupScreen(onBack = { nav.popBackStack() }, onStart = if (e.arg("setup") == null) null else ({
+                    // The household came with the backup, so the rest of setup has nothing left to ask.
+                    c.background.launch { io.github.wellnoted.batchwise.data.FirstRun.record(c.store, io.github.wellnoted.batchwise.data.FirstRunStatus.FINISHED) }
+                    nav.navigate(Destination.Day.route) { popUpTo(Routes.WIZARD) { inclusive = true } }
+                }))
             }
             composable(Routes.SETUP) {
                 SetupScreen(onDone = {
@@ -228,7 +277,7 @@ fun BatchWiseApp() {
             composable(Destination.Day.route) {
                 DayScreen(
                     onAssistant = { nav.navigate(Routes.assistant()) },
-                    onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
+                    onOpenEntry = { e -> nav.openMeal(e) },
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onBatch = { nav.navigate(Routes.batch(it)) },
                     onBalancing = { nav.navigate(Routes.balancing(it)) },
@@ -237,7 +286,7 @@ fun BatchWiseApp() {
             }
             composable(Destination.Week.route) {
                 WeekScreen(
-                    onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
+                    onOpenEntry = { e -> nav.openMeal(e) },
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onPrepSession = { ids, from, to -> nav.navigate(Routes.prep(ids, from, to)) },
                     onCreatePlan = { nav.navigate(Routes.CREATE_PLAN) },
@@ -249,7 +298,7 @@ fun BatchWiseApp() {
                     e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from")!!, e.arg("to")!!,
                     onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) },
                     onOpenChat = { nav.navigate(Routes.assistant()) },
-                    onCook = { nav.navigate(Routes.cook(e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from"), e.arg("to"))) },
+                    onCook = { ids -> nav.navigate(Routes.cook(ids, e.arg("from"), e.arg("to"))) },
                 )
             }
             composable(Routes.COOK) { e ->
@@ -263,6 +312,7 @@ fun BatchWiseApp() {
                         nav.navigate(Routes.detail(id, today, occasion, pick = PickTarget(today, occasion), quick = true))
                     },
                     onSearch = { nav.navigate(Routes.ALL) },
+                    onViewAll = { nav.navigate(Routes.section(it)) },
                     onImport = { nav.navigate(Routes.IMPORT) },
                     onCreatePlan = { nav.navigate(Routes.CREATE_PLAN) },
                 )
@@ -277,6 +327,10 @@ fun BatchWiseApp() {
             }
             composable(Routes.ALL) {
                 RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() })
+            }
+            composable(Routes.SECTION) { e ->
+                val t = SectionTarget(RecipeSection.valueOf(e.arg("section")!!), MealCategory.valueOf(e.arg("kind")!!))
+                RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() }, only = t)
             }
             composable(Routes.PICK) { e ->
                 val t = PickTarget(e.arg("date")!!, e.arg("occasion")!!, e.arg("replacing"), e.arg("person"))
@@ -296,7 +350,7 @@ fun BatchWiseApp() {
                     onPlanned = { if (e.arg("quick") != null) nav.popBackStack() else nav.goTop(Destination.Week.route) },
                     onAsk = { nav.navigate(Routes.assistant(it)) },
                     onBatch = { nav.navigate(Routes.batch(it)) },
-                    onCook = { nav.navigate(Routes.cook(listOf(args.recipeId))) },
+                    onCook = { nav.navigate(Routes.cook(listOf(args.recipeId), from = args.date.takeIf { args.entryId != null })) },
                     onVersion = { id ->
                         // Another version of the dish replaces this screen, keeping the day and meal it was opened for.
                         nav.popBackStack()

@@ -44,6 +44,12 @@ class AppContainer(context: Context) {
     /** Work that should finish even if the screen that started it closes (approving, then syncing). */
     val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
+    /** Saving and restoring backups. */
+    val backups = io.github.wellnoted.batchwise.data.BackupDesk(
+        io.github.wellnoted.batchwise.data.PhoneBackups(store, imagesDir, File(app.cacheDir, "backups"), matching), background,
+        restored = { if (syncConfigured()) SyncWorker.now(app) },
+    )
+
     /** Theme, colours and accessibility options on this phone, read by the app's theme. */
     val display = io.github.wellnoted.batchwise.data.DisplayPrefs(store, background)
 
@@ -57,6 +63,11 @@ class AppContainer(context: Context) {
     }
 
     fun syncConfigured() = !store.meta(SyncClient.META_URL).isNullOrBlank() && !store.meta(SyncClient.META_TOKEN).isNullOrBlank()
+
+    /** Called each time the app comes into view. */
+    fun onOpened() {
+        Thread { runCatching { if (syncConfigured()) SyncWorker.opened(app) } }.start()
+    }
 
     /** Called once per process start. */
     fun onStart() {

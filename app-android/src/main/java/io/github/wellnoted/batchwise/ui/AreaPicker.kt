@@ -136,7 +136,7 @@ private fun typeLabel(t: StorageLocation) = when (t) {
     StorageLocation.OTHER -> "Elsewhere"
 }
 
-private fun countText(n: Int) = if (n == 0) "empty" else if (n == 1) "1 item" else "$n items"
+internal fun countText(n: Int) = if (n == 0) "empty" else if (n == 1) "1 item" else "$n items"
 
 @Composable
 private fun AreaRow(name: String, detail: String, selected: Boolean, onClick: () -> Unit) {

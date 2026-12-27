@@ -74,6 +74,7 @@ import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.Money
 import io.github.wellnoted.batchwise.data.RangeList
@@ -144,7 +145,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     var confirmReset by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<String?>(null) }
     var units by remember { mutableStateOf(WeightUnits.GRAMS) }
-    val fmt: (Quantity) -> String = { Measures.amount(it, units) }
+    val need: (ListItem) -> String? = { i -> i.needed?.let { Measures.buying(it, i.neededGrams, units) } }
     var puttingAway by remember { mutableStateOf<List<ListItem>?>(null) }
     val tripId by rememberQuery { store.myScope().tripId }
     val rangeKey = RangeList.listKey(fromText, toText, tripId)
@@ -164,11 +165,13 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         UndoBus.offer("Removed ${i.name}", undo)
     }
 
-    val built by rememberQuery(fromText, toText, selected) {
-        val full = RangeList.build(store, catalog, fromText, toText)
+    // Off, meals already past and batches bought before stay off the list.
+    var everything by rememberSaveable(rangeKey) { mutableStateOf(false) }
+    val built by rememberQuery(fromText, toText, selected, everything) {
+        val full = RangeList.build(store, catalog, fromText, toText, everything = everything)
         // A recipe taken off the plan drops out of the selection.
         val ids = selected.filter { id -> full.recipes.any { it.id == id } }.toSet()
-        val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids)
+        val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids, everything = everything)
         units = WeightUnits.of(store)
         Built(full, shown, store.checkedItems(full.key), store.checkedItems(RangeList.putAwayKey(full.key)))
     }
@@ -179,7 +182,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         val l = built?.shown ?: return
         val send = Intent(Intent.ACTION_SEND).setType(if (markdown) "text/markdown" else "text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Shopping list ${l.from} to ${l.to}")
-            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, fmt))
+            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, need))
         context.startActivity(Intent.createChooser(send, "Share shopping list"))
     }
 
@@ -377,6 +380,9 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                         androidx.compose.material3.FilledTonalButton(onClick = { puttingAway = away }) { Text("Put away") }
                     }
                 }
+                if (b.full.leftOut > 0 || b.full.after > 0 || everything) item(key = "meals-bought-for") {
+                    MealsBoughtFor(b.full, everything) { everything = it }
+                }
                 l.selected?.let { ids ->
                     item {
                         Text(
@@ -408,7 +414,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                             AisleCard(section) {
                                 items.forEach { i ->
                                     ItemRow(
-                                        i, i.needed?.let { fmt(RangeList.buyable(it)) }.orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
+                                        i, need(i).orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
                                         onCheck = { on -> check(l, i, on) },
                                         onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
                                     )
@@ -444,7 +450,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     }
 
     puttingAway?.let { items ->
-        PutAwayDialog(items, fmt, onDismiss = { puttingAway = null }) { chosen ->
+        PutAwayDialog(items, need, onDismiss = { puttingAway = null }) { chosen ->
             puttingAway = null
             val listKey = built?.full?.key ?: return@PutAwayDialog
             scope.launch {
@@ -692,7 +698,8 @@ private fun ItemRow(
             )
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             // What's in the kitchen that didn't cover it: "1 opened at home", "running low at home".
-            i.atHome.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
+            // A regular that's low says the same in its own note, so it's left to that.
+            (i.atHome - i.notes.toSet()).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             i.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
         if (((onMap != null || onRoute != null) && i.foodId != null) || (onRemove != null && handAdded)) {
@@ -718,7 +725,7 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
     val kroger = item.storeId == "kroger"
     var link by remember { mutableStateOf(item.product?.sku ?: "") }
     var name by remember { mutableStateOf(item.product?.name ?: item.name) }
-    var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { io.github.wellnoted.batchwise.core.scaling.AmountFormat.decimal(it) } ?: "") }
+    var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { AmountFormat.decimal(it) } ?: "") }
     var price by remember { mutableStateOf(item.product?.priceCents?.let { Money.format(it).removePrefix("$") } ?: "") }
     var unit by remember { mutableStateOf(item.product?.packageQuantity?.unit ?: item.needed?.unit ?: MeasureUnit.OZ) }
     var unitMenu by remember { mutableStateOf(false) }
@@ -847,7 +854,7 @@ internal fun BuyAtDialog(
 
 /** After shopping: what was bought goes into the kitchen, each where it usually goes. Tapping a line leaves out what isn't food or isn't staying. */
 @Composable
-private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
+private fun PutAwayDialog(items: List<ListItem>, need: (ListItem) -> String?, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
     var keep by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -862,7 +869,7 @@ private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDi
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // What the list asked for reads better than "1" of a pack.
-                        Text(listOfNotNull((i.needed ?: Purchases.fromListItem(i).quantity)?.let { fmt(RangeList.buyable(it)) }, i.name).joinToString(" "), Modifier.weight(1f))
+                        Text(listOfNotNull(need(i) ?: Purchases.fromListItem(i).quantity?.let(AmountFormat::format), i.name).joinToString(" "), Modifier.weight(1f))
                         PickedTick(on)
                     }
                 }
@@ -871,4 +878,19 @@ private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDi
         confirmButton = { TextButton(onClick = { onPut(items.filter { it.key in keep }) }) { Text("Put away") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
     )
+}
+
+/** Which meals the list buys for when that isn't simply the ones on its dates, and the switch to buy for all of them. */
+@Composable
+private fun MealsBoughtFor(l: RangeList, everything: Boolean, onEverything: (Boolean) -> Unit) {
+    fun meals(n: Int) = "$n meal${if (n == 1) "" else "s"}"
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            if (everything) Text("Includes meals already past or bought for before.", style = MaterialTheme.typography.bodySmall, color = muted)
+            else if (l.leftOut > 0) Text("Left out: ${meals(l.leftOut)} already past or bought for before.", style = MaterialTheme.typography.bodySmall, color = muted)
+            if (l.after > 0) Text("Includes ${meals(l.after)} after ${Dates.day(LocalDate.parse(l.to))}, from batches cooked by then.", style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+        if (everything || l.leftOut > 0) TextButton(onClick = { onEverything(!everything) }) { Text(if (everything) "Leave out" else "Include") }
+    }
 }

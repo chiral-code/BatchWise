@@ -48,4 +48,6 @@ data class AuditEvent(
     val undoOf: String? = null,
     /** The device that originated the change, for sync. Null for server-side writes. */
     val deviceId: String? = null,
+    /** The device's own ids for the edits in this event, so the same edits sent again aren't applied twice. */
+    val batchIds: List<String> = emptyList(),
 )

@@ -13,6 +13,7 @@ import io.github.wellnoted.batchwise.server.prices.WalmartIoProvider
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.web.PageFetcher
 import io.github.wellnoted.batchwise.server.web.batchWiseModule
+import io.github.wellnoted.batchwise.server.web.defaultBackups
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
@@ -45,6 +46,9 @@ batchwise-server [command]
   pair --approve CODE [--person NAME|ID | --household]
                                          Approve the browser showing CODE under its QR, as a phone would by
                                          scanning it. It signs in for the household unless --person is given.
+  backup FILE                            Write everything in the household, photos included, to a zip file that the
+                                         app can restore (Settings > Backup). FILE can be - for standard output.
+                                         Safe while the server is running.
   oauth code [--minutes N]               Print a one-time code to type on the sign-in page when linking an app
                                          such as Gemini or claude.ai. It works once and expires after N minutes
                                          (default 10, at most 60).
@@ -57,6 +61,7 @@ Environment: BATCHWISE_DATA_DIR (./data), BATCHWISE_HOST (0.0.0.0), BATCHWISE_PO
              BATCHWISE_FOODS_DB (USDA foods.sqlite; default <data dir>/foods.sqlite),
              BATCHWISE_PUBLIC_URL (e.g. https://nas.tail1234.ts.net, used in pairing QR codes),
              BATCHWISE_OAUTH_BASE_URL (the public https origin OAuth clients reach, e.g. https://batchwise.tail1234.ts.net),
+             BATCHWISE_BACKUP_DIR (where daily backups go, best on another disk; default <data dir>/backups),
              BATCHWISE_NAME (shown on the phone when pairing; default BatchWise),
              BATCHWISE_WALMART_CONSUMER_ID, BATCHWISE_WALMART_KEY_VERSION, BATCHWISE_WALMART_PRIVATE_KEY
              (PEM path) and optional BATCHWISE_WALMART_PUBLISHER_ID: Walmart.io product search,
@@ -76,6 +81,7 @@ fun main(args: Array<String>) {
         "health" -> exitProcess(if (healthy(config)) 0 else 1)
         "token" -> runBlocking { tokenCommand(config, args.drop(1)) }
         "pair" -> runBlocking { pairCommand(config, args.drop(1)) }
+        "backup" -> runBlocking { backupCommand(config, args.drop(1)) }
         "oauth" -> runBlocking { oauthCommand(config, args.drop(1)) }
         "-h", "--help", "help" -> println(USAGE.trim())
         else -> { System.err.println(USAGE.trim()); exitProcess(2) }
@@ -131,6 +137,9 @@ private fun serve(config: Config) {
         else "Assistant bridge: " + (assistant?.describe() ?: "off"),
     )
     launchers.forEach { println("  $it") }
+    val backups = defaultBackups(service, config)
+    println("Daily backups: ${(config.backupDir ?: config.dataDir.resolve("backups")).toAbsolutePath()}" + if (config.backupDir == null) " (set BATCHWISE_BACKUP_DIR to keep them, with the photos, on another disk)" else "")
+    keepDailyBackups(backups)
     val server = embeddedServer(
         CIO,
         configure = {
@@ -139,7 +148,7 @@ private fun serve(config: Config) {
             connectionIdleTimeoutSeconds = (config.assistant.timeoutSeconds + 60).toInt()
         },
     ) {
-        batchWiseModule(service, config, fetcher, assistant)
+        batchWiseModule(service, config, fetcher, assistant, backups)
     }
     // SIGTERM (docker stop, TrueNAS) lets in-flight requests finish. Every change is written to disk before it is
     // answered, so there is nothing else to flush.
@@ -149,6 +158,42 @@ private fun serve(config: Config) {
         println("Stopped")
     }, "shutdown"))
     server.start(wait = true)
+}
+
+/** Makes the day's backup now, then looks once an hour whether one is due. A failure is printed and tried again the next hour. */
+private fun keepDailyBackups(backups: ServerBackups) {
+    val timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "backups").apply { isDaemon = true } }
+    timer.execute { runCatching { backups.dropUploads(olderThanMinutes = 0) } }
+    timer.scheduleWithFixedDelay({
+        try {
+            // Files sent to be restored, and then not.
+            backups.dropUploads(olderThanMinutes = 60)
+            runBlocking { backups.daily() }?.let { println("Backup: ${it.id} (${it.bytes / 1024} KB)") }
+        } catch (e: Throwable) {
+            // Anything thrown out of here would end the timer for good.
+            System.err.println("WARNING: today's backup failed: ${e.message ?: e}")
+        }
+    }, 0, 1, java.util.concurrent.TimeUnit.HOURS)
+}
+
+private suspend fun backupCommand(config: Config, args: List<String>) {
+    val file = args.firstOrNull() ?: run { System.err.println("backup FILE"); exitProcess(2) }
+    if (!java.nio.file.Files.isRegularFile(config.dataDir.resolve("household.json")) && !java.nio.file.Files.isRegularFile(config.dataDir.resolve("library.json"))) {
+        System.err.println("No household in ${config.dataDir.toAbsolutePath()}. Set BATCHWISE_DATA_DIR to the server's data directory."); exitProcess(1)
+    }
+    val backups = defaultBackups(BatchWiseService(FileStore(config.dataDir)), config)
+    if (file == "-") return backups.writeNow(System.out)
+    // Beside its final name first, so a backup cut short never looks like a whole one.
+    val target = java.nio.file.Paths.get(file).toAbsolutePath()
+    val part = target.resolveSibling(target.fileName.toString() + ".part")
+    try {
+        backups.writeNow(java.nio.file.Files.newOutputStream(part))
+        java.nio.file.Files.move(part, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    } catch (e: java.io.IOException) {
+        java.nio.file.Files.deleteIfExists(part)
+        System.err.println("Couldn't write $target: ${e.message}"); exitProcess(1)
+    }
+    println("Wrote $target (${java.nio.file.Files.size(target) / 1024} KB)")
 }
 
 /** True when the server on this machine answers `/health` with 200. */

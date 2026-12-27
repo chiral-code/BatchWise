@@ -8,6 +8,7 @@ import io.github.wellnoted.batchwise.core.inventory.Purchase
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -29,6 +30,8 @@ data class ListLine(
     val extraIds: List<String> = emptyList(),
     val atHome: List<String> = emptyList(),
     val foodId: String? = null,
+    /** What to record when it's put away. Null for a pantry check or something kept at home, which aren't. */
+    val purchase: Purchase? = null,
 )
 
 @Serializable
@@ -87,7 +90,9 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
     var checked: Set<String> by mutableStateOf(emptySet())
         private set
     var error: String? by mutableStateOf(null)
-    var note: String? by mutableStateOf(null)
+    /** What was just done, with its Undo. */
+    val last = LastAction(api)
+    val note: String? get() = last.note
     var busy by mutableStateOf(false)
         private set
 
@@ -136,37 +141,48 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
         throw e
     }
 
-    private suspend fun act(done: String, block: suspend () -> Unit): Boolean {
+    /** [block] returns the server's answers, which Undo works from. */
+    private suspend fun act(done: String, onUndone: () -> Unit = {}, block: suspend () -> List<JsonElement>): Boolean {
         busy = true
-        val ok = guard(block)
-        busy = false
+        var answers = emptyList<JsonElement>()
+        val ok = try { guard { answers = block() } } finally { busy = false }
         if (ok) {
-            note = done
+            last.show(done, answers, onUndone)
             guard { list = api.shoppingList(from, to, trip()) }
         }
         return ok
     }
 
+    /** Takes back what the note says was done. */
+    suspend fun undo() {
+        busy = true
+        try { guard { last.undo() } } finally { busy = false }
+        if (error == null) guard { list = api.shoppingList(from, to, trip()) }
+    }
+
     /** Something to buy that no recipe asks for ("paper towels"). */
     suspend fun addExtra(name: String, note: String?) = act("Added $name") {
         // On a trip the item goes on the trip's own list, which the household's never shows.
-        api.post("/api/lists/extras" + (trip()?.let { "?trip=${BatchWiseApi.enc(it)}" } ?: ""), buildJsonObject { put("id", ""); put("name", name.trim()); note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) } }.let { "[$it]" })
+        listOf(api.post("/api/lists/extras" + (trip()?.let { "?trip=${BatchWiseApi.enc(it)}" } ?: ""), buildJsonObject { put("id", ""); put("name", name.trim()); note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) } }.let { "[$it]" }))
     }
 
-    suspend fun removeExtras(line: ListLine) = act("Removed ${line.name}") { line.extraIds.forEach { api.delete("/api/lists/extras/${BatchWiseApi.enc(it)}") } }
+    suspend fun removeExtras(line: ListLine) = act("Removed ${line.name}") { line.extraIds.map { api.delete("/api/lists/extras/${BatchWiseApi.enc(it)}") } }
 
     /** Buy [line] at another store, or ([storeId] "home") keep it as something always at home. Null is the default store. */
     suspend fun route(line: ListLine, storeId: String?, label: String) = act(if (storeId == "home") "${line.name}: have at home" else "${line.name}: buy at $label") {
-        api.tool("route_food", buildJsonObject { put("food_id", line.foodId!!); storeId?.let { put("store_id", it) } })
+        listOf(api.tool("route_food", buildJsonObject { put("food_id", line.foodId!!); storeId?.let { put("store_id", it) } }))
     }
 
-    /** The checked lines go into the kitchen in one change, then off the list's check-offs. */
+    /** The checked lines go into the kitchen in one change, in the amounts bought, then off the list's check-offs. */
     suspend fun putAwayChecked(): Boolean {
-        val chosen = lines.map { it.third }.filter { it.key in checked }
+        val chosen = lines.map { it.third }.filter { it.key in checked }.mapNotNull { it.purchase }
         if (chosen.isEmpty()) return false
-        val ok = act("Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}") {
-            api.purchases(chosen.map { Purchase(it.name, foodId = it.foodId) })
-        }
+        val (key, were) = checkKey to checked
+        val ok = act("Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}", onUndone = {
+            // Bought but not put away again, unless something else has been checked off since.
+            if (checks.read(key).isEmpty()) checks.write(key, were)
+            checked = checks.read(checkKey)
+        }) { listOf(api.purchases(chosen)) }
         if (ok) clearChecks()
         return ok
     }

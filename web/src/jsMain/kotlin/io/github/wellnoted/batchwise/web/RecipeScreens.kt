@@ -1,16 +1,13 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
-import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
@@ -55,18 +52,18 @@ private fun Household.allOccasions(): List<OccasionView> =
  */
 @Composable
 fun RecipesScreen(api: BatchWiseApi, router: Router, household: Household, me: WebMe) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val list = remember { RecipeListModel(api) }
     val review = remember { ReviewModel(api) }
     var reviewing by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
 
     // Search as you type, after a short pause; a new category searches at once.
-    LaunchedEffect(list.query, list.category) {
+    LoadEffect(list.query, list.category) {
         delay(if (list.results.isEmpty()) 0 else 250)
         list.search()
     }
-    LaunchedEffect(Unit) { review.load() }
+    LoadEffect(Unit) { review.load() }
 
     Div(attrs = { classes("page-head") }) {
         H1(attrs = { classes("grow") }) { Text("Recipes") }
@@ -134,7 +131,7 @@ fun RecipesScreen(api: BatchWiseApi, router: Router, household: Household, me: W
 
 @Composable
 private fun RecipeDetailPane(api: BatchWiseApi, id: String, household: Household, me: WebMe, router: Router) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val model = remember { RecipeDetailModel(api) }
     val members = household.members()
     var people by remember { mutableStateOf(me.personId?.let { listOf(it) } ?: members.map { it.id }) }
@@ -144,8 +141,8 @@ private fun RecipeDetailPane(api: BatchWiseApi, id: String, household: Household
     var forking by remember { mutableStateOf(false) }
     var fixing by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(id, people, occasion) { model.load(id, people, me.today, occasion) }
-    LaunchedEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
+    LoadEffect(id, people, occasion) { model.load(id, people, me.today, occasion) }
+    LoadEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
 
     val d = model.detail
     if (d == null || d.recipe.id != id) {
@@ -270,7 +267,7 @@ private fun RecipeDetailPane(api: BatchWiseApi, id: String, household: Household
 
 @Composable
 private fun ReviewPane(review: ReviewModel) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     H2 { Text("Review matches") }
     P(attrs = { classes("muted", "small") }) {
         Text("Ingredient names the matcher couldn't decide on, most-used first. Pick the food each one is; every recipe using that name is linked at once.")
@@ -297,11 +294,11 @@ private fun foodNote(c: FoodChoice) = listOfNotNull(c.kcalPer100g?.let { "${kcal
 
 @Composable
 private fun FixMatchDialog(model: RecipeDetailModel, name: String, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var query by remember { mutableStateOf(name) }
     var results by remember { mutableStateOf<List<FoodChoice>>(emptyList()) }
-    LaunchedEffect(query) {
-        if (query.isBlank()) return@LaunchedEffect
+    LoadEffect(query) {
+        if (query.isBlank()) return@LoadEffect
         delay(250)
         results = model.searchFoods(query)
     }
@@ -327,7 +324,7 @@ private fun FixMatchDialog(model: RecipeDetailModel, name: String, onClose: () -
 
 @Composable
 private fun PlanRecipeDialog(model: RecipeDetailModel, household: Household, me: WebMe, initialPeople: List<String>, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var date by remember { mutableStateOf(me.today) }
     var occasion by remember { mutableStateOf("dinner") }
     var people by remember { mutableStateOf(initialPeople) }
@@ -355,7 +352,7 @@ private fun PlanRecipeDialog(model: RecipeDetailModel, household: Household, me:
 
 @Composable
 private fun ForkDialog(model: RecipeDetailModel, r: Recipe, onDone: (String?) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var title by remember { mutableStateOf("${r.title} (my version)") }
     Dialog("Make a copy", { onDone(null) }) {
         P(attrs = { classes("small", "muted") }) { Text("A copy you can change without touching the original. It keeps a link back to it.") }
@@ -368,42 +365,22 @@ private fun ForkDialog(model: RecipeDetailModel, r: Recipe, onDone: (String?) ->
     }
 }
 
-/** A line being edited: amounts and names as text, with the parts the form doesn't show carried over. */
-private data class EditLine(val quantity: String, val unit: MeasureUnit?, val name: String, val prep: String, val original: RecipeIngredient?)
-
 @Composable
 private fun EditRecipeDialog(model: RecipeDetailModel, r: Recipe, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var title by remember { mutableStateOf(r.title) }
     var intro by remember { mutableStateOf(r.intro.orEmpty()) }
-    var servings by remember { mutableStateOf(AmountFormat.number(r.servings, false)) }
-    var lines by remember {
-        mutableStateOf(r.ingredients.map { EditLine(it.quantity?.let { q -> AmountFormat.number(q, false) }.orEmpty(), it.unit, it.name, it.prep.orEmpty(), it) })
-    }
+    var servings by remember { mutableStateOf(EditRecipe.text(r.servings)) }
+    var lines by remember { mutableStateOf(r.ingredients.map(::EditLine)) }
     var steps by remember { mutableStateOf(r.steps.joinToString("\n") { it.text }) }
     val error = remember(lines, servings, title) {
         when {
             title.isBlank() -> "A recipe needs a title."
             servings.toDoubleOrNull()?.let { it > 0 } != true -> "Servings is a number above 0."
             lines.any { it.name.isBlank() } -> "Every ingredient needs a name."
-            lines.any { it.quantity.isNotBlank() && it.quantity.toDoubleOrNull() == null } -> "Amounts are numbers, like 1.5."
+            lines.any { it.quantity.isNotBlank() && it.amount == null } -> "Amounts are numbers, like 1.5 or 1/2."
             else -> null
         }
-    }
-
-    fun build(): Recipe {
-        val byText = r.steps.associateBy { it.text }
-        return r.copy(
-            title = title.trim(),
-            intro = intro.trim().ifEmpty { null },
-            servings = servings.toDouble(),
-            ingredients = lines.map { l ->
-                val base = l.original?.takeIf { it.name == l.name.trim() } ?: RecipeIngredient(l.name.trim())
-                base.copy(quantity = l.quantity.toDoubleOrNull(), unit = if (l.quantity.isBlank()) null else l.unit, prep = l.prep.trim().ifEmpty { null })
-            },
-            // Unchanged steps keep their timers and notes; new text is a plain step.
-            steps = steps.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { byText[it] ?: Step(it) },
-        )
     }
 
     Dialog("Edit recipe", onClose) {
@@ -435,7 +412,7 @@ private fun EditRecipeDialog(model: RecipeDetailModel, r: Recipe, onClose: () ->
         error?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
         Button(attrs = {
             classes("btn"); if (error != null || model.busy) disabled()
-            onClick { scope.launch { if (model.save(build()) != null) onClose() } }
+            onClick { scope.launch { if (model.save(EditRecipe.build(r, title, intro, servings, lines, steps)) != null) onClose() } }
         }) { Text("Save") }
         model.error?.let { P(attrs = { classes("error", "small") }) { Text(it) } }
     }
@@ -443,7 +420,7 @@ private fun EditRecipeDialog(model: RecipeDetailModel, r: Recipe, onClose: () ->
 
 @Composable
 private fun ImportDialog(api: BatchWiseApi, onClose: () -> Unit, onImported: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var url by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
