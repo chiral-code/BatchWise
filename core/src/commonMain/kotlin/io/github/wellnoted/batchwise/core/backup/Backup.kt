@@ -60,7 +60,13 @@ data class PhoneData(
     val favorites: List<String> = emptyList(),
     /** Recipes that are another size of the same recipe, hidden while browsing: each one's id to the one shown. */
     val variants: Map<String, String> = emptyMap(),
+    /** The person's own shopping list, apart from any household's. Null in a backup from before there was one, which leaves the phone's as it is. */
+    val myList: List<MyListItem>? = null,
 )
+
+/** Something on a person's own shopping list, which stays on their phone. */
+@Serializable
+data class MyListItem(val id: String, val name: String, val checked: Boolean = false)
 
 /** The names and the JSON of a backup's parts. Reading and writing the zip itself is `BackupZip`, for the JVM. */
 object Backups {

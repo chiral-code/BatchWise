@@ -59,6 +59,12 @@ data class HouseholdData(
     /** The water each person logged, one record per person and day. No calories, no part of anyone's targets. Left out when there's none. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val water: List<WaterDay> = emptyList(),
+    /**
+     * What's checked off each shopping list: the list's key (its dates, see [io.github.wellnoted.batchwise.core.cart.CartPushes.listKey]) → the
+     * keys of the checked items. A list with nothing checked isn't here. Left out of the JSON when there are none, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val listChecks: Map<String, Set<String>> = emptyMap(),
 )
 
 /** [personId] ate plan entry [entryId], planned for [date] (kept so a day's marks can be found without the entry). */

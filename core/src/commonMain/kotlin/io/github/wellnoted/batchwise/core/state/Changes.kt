@@ -1156,6 +1156,54 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = before.data.extras.restore { it.id == id }.map { (x, i) -> UpsertExtraItem(x, i) }
     }
 
+    /**
+     * Checks [items] off the shopping list [list], or unchecks them. [list] is the list's key
+     * ([io.github.wellnoted.batchwise.core.cart.CartPushes.listKey]) and [items] are [io.github.wellnoted.batchwise.core.shopping.ListItem.key]s.
+     * Two people shopping from one list touch different items, or agree about the same one, so these merge.
+     */
+    @Serializable @SerialName("set_list_check")
+    data class SetListCheck(val list: String, val items: List<String>, val checked: Boolean = true) : Change {
+        init {
+            require(list.isNotBlank()) { "name the list" }
+            require(items.isNotEmpty()) { "name an item to check off" }
+        }
+        override val domain get() = Domain.LISTS
+        override val mergeable get() = true
+        override fun describe() = (if (items.size == 1) "1 item" else "${items.size} items").let { if (checked) "Check $it off the list $list" else "Uncheck $it on the list $list" }
+        override fun apply(s: Snapshot): Snapshot {
+            val had = s.data.listChecks[list].orEmpty()
+            val now = if (checked) had + items else had - items.toSet()
+            return s.copy(data = s.data.copy(listChecks = if (now.isEmpty()) s.data.listChecks - list else s.data.listChecks + (list to now)))
+        }
+        override fun keys(before: Snapshot) = items.mapTo(linkedSetOf()) { "$KEY$list:$it" }
+        override fun inverse(before: Snapshot): List<Change> {
+            val had = before.data.listChecks[list].orEmpty()
+            val changed = items.distinct().filter { (it in had) != checked }
+            return if (changed.isEmpty()) emptyList() else listOf(SetListCheck(list, changed, !checked))
+        }
+
+        companion object {
+            /** The summary every check-off is saved under, so a phone sends a run of them as one. */
+            const val SUMMARY = "Shopping list check-offs"
+
+            /** How the record keys of check-offs start. */
+            const val KEY = "check:"
+
+            /** Whether an edit with these record [keys] is only check-offs. A trip to the store makes dozens, so histories leave them out. */
+            fun isOnly(keys: Collection<String>) = keys.isNotEmpty() && keys.all { it.startsWith(KEY) }
+
+            /** The changes that take what's checked from [before] to [after]. */
+            fun between(before: Map<String, Set<String>>, after: Map<String, Set<String>>): List<SetListCheck> = (before.keys + after.keys).flatMap { list ->
+                val had = before[list].orEmpty()
+                val want = after[list].orEmpty()
+                listOfNotNull(
+                    (had - want).takeIf { it.isNotEmpty() }?.let { SetListCheck(list, it.toList(), false) },
+                    (want - had).takeIf { it.isNotEmpty() }?.let { SetListCheck(list, it.toList()) },
+                )
+            }
+        }
+    }
+
     /** Adds a store, or renames one. Its id, and so its routing rules and products, stay the same. */
     @Serializable @SerialName("upsert_store")
     data class UpsertStore(val store: Store, val position: Int? = null) : Change {

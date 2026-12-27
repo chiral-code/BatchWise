@@ -6,6 +6,7 @@ import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import kotlinx.serialization.Serializable
 
@@ -74,6 +75,7 @@ object Restore {
         }
         entries(now.data.itemCategories, backup.data.itemCategories) { key, category -> itemOrFood(key) { item, food -> Change.SetItemCategory(item, food, category) } }
         records(now.data.extras, backup.data.extras, { it.id }, { Change.DeleteExtraItem(it.id) }) { x, i -> listOf(Change.UpsertExtraItem(x, i)) }
+        addAll(Change.SetListCheck.between(now.data.listChecks, backup.data.listChecks))
 
         records(now.data.plan, backup.data.plan, { it.id }, { Change.DeletePlanEntry(it.id) }) { x, i -> listOf(Change.UpsertPlanEntry(x, i)) }
         val eaten = backup.data.eaten.associateBy { it.key }
@@ -127,6 +129,8 @@ object Restore {
         after.forEach { (k, v) -> if (before[k] != v) add(set(k, v)) }
     }
 
+    private fun checks(d: HouseholdData): List<String> = d.listChecks.flatMap { (list, items) -> items.map { "$list:$it" } }
+
     /** Splits an `item:<id>` or `food:<id>` key into the item id or the food id. */
     private fun itemOrFood(key: String, make: (item: String?, food: String?) -> Change): Change =
         if (key.startsWith("item:")) make(key.removePrefix("item:"), null) else make(null, key.removePrefix("food:"))
@@ -150,6 +154,7 @@ object Restore {
             row("Planned meals", a.plan, b.plan) { it.id },
             row("Kitchen items", a.inventory, b.inventory) { it.id },
             row("Extra shopping items", a.extras, b.extras) { it.id },
+            row("Items checked off", checks(a), checks(b)) { it },
             row("Linked products", a.household.products, b.household.products) { it.storeId + ":" + it.foodId },
             row("Meals marked eaten", a.eaten, b.eaten) { it.key },
             row("Drinks", a.drinks, b.drinks) { it.id },
