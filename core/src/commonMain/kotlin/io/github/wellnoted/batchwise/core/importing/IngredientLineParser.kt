@@ -14,8 +14,12 @@ object IngredientLineParser {
         '⅖' to "2/5", '⅗' to "3/5", '⅘' to "4/5", '⅙' to "1/6", '⅚' to "5/6", '⅛' to "1/8",
         '⅜' to "3/8", '⅝' to "5/8", '⅞' to "7/8",
     )
-    private const val NUM = """\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?"""
+    /** "1 1/2", "1/2", "1,000", "1,5" (a decimal comma), "1.5" or "2". */
+    private const val NUM = """\d+\s+\d+/\d+|\d+/\d+|\d{1,3}(?:,\d{3})+(?![\d,])|\d+,\d{1,2}(?![\d,])|\d+(?:\.\d+)?"""
     private val QUANTITY = Regex("""^($NUM)(?:\s*(?:-|–|to)\s*($NUM))?\s*""")
+
+    /** The size of a can written without brackets: "14.5 oz" in "1 14.5 oz can tomatoes". */
+    private val CAN_SIZE = Regex("""^(\d+(?:\.\d+)?[\s-]?(?:fl\.? oz|oz|ounces?|g|grams?|ml|lbs?|pounds?)\.?)[\s-]+(?=(?:cans?|tins?)\b)""", RegexOption.IGNORE_CASE)
     private val LEADING_PAREN = Regex("""^\(([^)]*)\)\s*""")
     private val TRAILING_PAREN = Regex("""\s*\(([^)]*)\)\s*$""")
     private val TO_TASTE = Regex("""[,\s]*\b(to taste|as needed|for serving|optional)\b\.?$""", RegexOption.IGNORE_CASE)
@@ -29,11 +33,17 @@ object IngredientLineParser {
         QUANTITY.find(s)?.let { m ->
             val lo = number(m.groupValues[1])
             val hi = m.groupValues[2].ifEmpty { null }?.let(::number)
-            quantity = if (hi != null) (lo + hi) / 2 else lo
+            quantity = when {
+                hi == null -> lo
+                // "1-1/2 cups" is one and a half, not a range from 1 down to a half.
+                hi < 1 && lo >= 1 && lo % 1.0 == 0.0 -> lo + hi
+                else -> (lo + hi) / 2
+            }.takeIf { it.isFinite() }
             s = s.substring(m.range.last + 1)
         }
 
         val notes = mutableListOf<String>()
+        if (quantity != null) CAN_SIZE.find(s)?.let { notes += it.groupValues[1].trim(); s = s.substring(it.range.last + 1) }
         LEADING_PAREN.find(s)?.let { notes += it.groupValues[1].trim(); s = s.substring(it.range.last + 1) }
 
         var unit: MeasureUnit? = null
@@ -80,6 +90,8 @@ object IngredientLineParser {
                 // "1½" → "1 1/2"
                 if (sb.isNotEmpty() && sb.last().isDigit()) sb.append(' ')
                 sb.append(f)
+            } else if (c == '\u2044' || c == '\u2215') {
+                sb.append('/') // the fraction and division slashes, as in "1⁄2"
             } else sb.append(c)
         }
         return sb.toString().replace(' ', ' ').replace(Regex("\\s+"), " ").trim()
@@ -88,10 +100,19 @@ object IngredientLineParser {
     private fun number(s: String): Double {
         val parts = s.trim().split(Regex("\\s+"))
         return parts.sumOf { p ->
-            if ('/' in p) p.substringBefore('/').toDouble() / p.substringAfter('/').toDouble() else p.toDouble()
+            when {
+                '/' in p -> p.substringBefore('/').toDouble() / p.substringAfter('/').toDouble()
+                else -> decimal(p)
+            }
         }
     }
 }
+
+/** Reads a number that may use commas: "1,000" is a thousand, "1,5" is one and a half (a decimal comma). */
+internal fun decimal(s: String): Double =
+    (if (DECIMAL_COMMA.matches(s)) s.replace(',', '.') else s.replace(",", "")).toDouble()
+
+private val DECIMAL_COMMA = Regex("""\d+,\d{1,2}""")
 
 internal object Html {
     private val NAMED = mapOf(

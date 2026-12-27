@@ -122,5 +122,28 @@ class SchemaOrgRecipeParserTest {
         assertEquals(20, SchemaOrgRecipeParser.minutes(JsonPrimitive("P0DT0H20M")))
         assertEquals(1440, SchemaOrgRecipeParser.minutes(JsonPrimitive("P1D")))
         assertNull(SchemaOrgRecipeParser.minutes(JsonPrimitive("20 minutes")))
+        // Some WordPress plugins write every field, with fractional seconds.
+        assertEquals(30, SchemaOrgRecipeParser.minutes(JsonPrimitive("P0Y0M0DT0H30M0.000S")))
+        assertNull(SchemaOrgRecipeParser.minutes(JsonPrimitive("P0Y0M0DT0H0M0S")))
+    }
+
+    private fun nutritionOf(fields: String) = (SchemaOrgRecipeParser.parse(
+        """<script type="application/ld+json">{"@type":"Recipe","name":"X","recipeIngredient":["1 egg"],"nutrition":{$fields}}</script>""",
+    ) as WebImportResult.Found).recipes.single().declaredNutritionPerServing
+
+    @Test
+    fun nutritionUnitsAreRead() {
+        // Sodium in grams, as British sites give it, is not milligrams.
+        assertEquals(800.0, nutritionOf(""" "calories":"310 kcal","sodiumContent":"0.8 g" """)!!.sodiumMg, 1e-6)
+        assertEquals(800.0, nutritionOf(""" "calories":"310 kcal","sodiumContent":"0.8 grams of sodium" """)!!.sodiumMg, 1e-6)
+        assertEquals(640.0, nutritionOf(""" "calories":"310 kcal","sodiumContent":"640 milligrams" """)!!.sodiumMg, 1e-6)
+        assertEquals(640.0, nutritionOf(""" "calories":"310 kcal","sodiumContent":"640" """)!!.sodiumMg, 1e-6)
+        // Energy in kilojoules only, and with both units.
+        assertEquals(300.0, nutritionOf(""" "calories":"1255.2 kJ" """)!!.kcal, 1e-6)
+        assertEquals(300.0, nutritionOf(""" "calories":"1255 kJ / 300 kcal" """)!!.kcal, 1e-6)
+        assertEquals(310.0, nutritionOf(""" "calories":"310 calories" """)!!.kcal, 1e-6)
+        // A decimal comma is not a thousands separator.
+        assertEquals(12.5, nutritionOf(""" "calories":"1,020 kcal","fatContent":"12,5 g" """)!!.fatG, 1e-6)
+        assertEquals(1020.0, nutritionOf(""" "calories":"1,020 kcal" """)!!.kcal, 1e-6)
     }
 }

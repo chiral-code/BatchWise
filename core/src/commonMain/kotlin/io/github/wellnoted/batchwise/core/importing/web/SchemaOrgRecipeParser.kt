@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.core.importing.web
 
 import io.github.wellnoted.batchwise.core.importing.Html
 import io.github.wellnoted.batchwise.core.importing.IngredientLineParser
+import io.github.wellnoted.batchwise.core.importing.decimal
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeSource
@@ -36,8 +37,12 @@ object SchemaOrgRecipeParser {
         // [\s\S] rather than DOT_MATCHES_ALL, which common Kotlin doesn't have.
         RegexOption.IGNORE_CASE,
     )
-    private val ISO_DURATION = Regex("""^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$""", RegexOption.IGNORE_CASE)
+    private val ISO_DURATION = Regex("""^P(?:0+Y)?(?:0+M)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)(?:\.\d+)?S)?)?$""", RegexOption.IGNORE_CASE)
     private val NUMBER = Regex("""\d[\d,]*(?:\.\d+)?""")
+    private val KCAL = Regex("""(\d[\d,]*(?:\.\d+)?)\s*(?:k?cals?\b|k?calories)""", RegexOption.IGNORE_CASE)
+    private val KJ = Regex("""(\d[\d,]*(?:\.\d+)?)\s*(?:kj|kilojoules?)\b""", RegexOption.IGNORE_CASE)
+    private val GRAMS = Regex("""\d\s*(?:g|grams?)\b""", RegexOption.IGNORE_CASE)
+    private const val KJ_PER_KCAL = 4.184
 
     fun parse(html: String, url: String? = null): WebImportResult {
         val nodes = LD_JSON.findAll(html).flatMap { m ->
@@ -135,8 +140,14 @@ object SchemaOrgRecipeParser {
     }
 
     private fun nutrition(o: JsonObject): Nutrients? {
-        fun num(key: String) = text(o[key])?.let { NUMBER.find(it)?.value?.replace(",", "")?.toDoubleOrNull() }
-        val kcal = num("calories") ?: return null
+        fun value(s: String) = runCatching { decimal(s.trimEnd(',')) }.getOrNull()
+        fun num(key: String) = text(o[key])?.let { t -> NUMBER.find(t)?.value?.let(::value) }
+        val kcal = text(o["calories"])?.let { t ->
+            KCAL.find(t)?.let { value(it.groupValues[1]) }
+                ?: KJ.find(t)?.let { m -> value(m.groupValues[1])?.div(KJ_PER_KCAL) }
+        } ?: num("calories") ?: return null
+        // Milligrams unless the page says grams, as British sites do ("0.8 g").
+        val sodiumMg = num("sodiumContent")?.let { n -> if (GRAMS.containsMatchIn(text(o["sodiumContent"]).orEmpty())) n * 1000 else n }
         return Nutrients(
             kcal = kcal,
             proteinG = num("proteinContent") ?: 0.0,
@@ -144,7 +155,7 @@ object SchemaOrgRecipeParser {
             carbsTotalG = num("carbohydrateContent") ?: 0.0,
             fiberG = num("fiberContent") ?: 0.0,
             sugarG = num("sugarContent") ?: 0.0,
-            sodiumMg = num("sodiumContent") ?: 0.0,
+            sodiumMg = sodiumMg ?: 0.0,
             satFatG = num("saturatedFatContent") ?: 0.0,
         )
     }
