@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.server.mcp
 
+import io.github.wellnoted.batchwise.core.agent.ToolArguments
 import io.github.wellnoted.batchwise.server.exportMeals
 import io.github.wellnoted.batchwise.server.exportWorkbook
 import io.github.wellnoted.batchwise.server.parseUnitSystem
@@ -380,7 +381,7 @@ private class BuiltTool(val def: ToolDef, val tool: Tool) {
 
     /** Checks the arguments ([ToolArguments]) and runs the tool. */
     suspend fun run(principal: Principal, arguments: JsonObject): JsonElement =
-        def.handler(Caller(principal), Args(ToolArguments.check(def.name, tool.inputSchema.properties ?: JsonObject(emptyMap()), arguments)))
+        def.handler(Caller(principal), Args(ToolArguments.check(def.name, tool.inputSchema.properties ?: JsonObject(emptyMap()), arguments, ::ToolInputException)))
 }
 
 /**
@@ -1040,7 +1041,7 @@ object BatchWiseMcp {
                 val base = service.recipe(a.str("id"))
                 val ingredients = a.array("ingredients")?.let { list ->
                     val dropped = ToolArguments.unknownFields(list, ListSerializer(RecipeIngredient.serializer()).descriptor, "ingredients")
-                    if (dropped.isNotEmpty()) throw ToolInputException(unknownFieldsText(dropped))
+                    if (dropped.isNotEmpty()) throw ToolInputException(ToolArguments.unknownRecipeFields(dropped))
                     runCatching { ApiJson.decodeFromJsonElement(ListSerializer(RecipeIngredient.serializer()), list) }
                         .getOrElse { throw ToolInputException("ingredients aren't valid BatchWise JSON: ${it.message?.take(300)}") }
                 }
@@ -3082,12 +3083,9 @@ object BatchWiseMcp {
         val recipe = runCatching { ApiJson.decodeFromJsonElement(Recipe.serializer(), o) }
             .getOrElse { throw ToolInputException("recipe is not valid BatchWise JSON: ${it.message?.take(300)}") }
         val dropped = ToolArguments.unknownFields(o, Recipe.serializer().descriptor)
-        if (dropped.isNotEmpty()) throw ToolInputException(unknownFieldsText(dropped))
+        if (dropped.isNotEmpty()) throw ToolInputException(ToolArguments.unknownRecipeFields(dropped))
         return recipe
     }
-
-    private fun unknownFieldsText(fields: List<String>) = "the recipe format has no ${fields.take(8).joinToString { "'$it'" }}" + (if (fields.size > 8) " and ${fields.size - 8} more" else "") +
-        ". An ingredient has name, quantity, unit, prep, role and foodId; a step has text. Nothing was saved."
 
     private fun Double.round(): Double = kotlin.math.round(this * 10) / 10
 }

@@ -1,4 +1,4 @@
-package io.github.wellnoted.batchwise.server.mcp
+package io.github.wellnoted.batchwise.core.agent
 
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.descriptors.PolymorphicKind
@@ -15,25 +15,22 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
-/** Thrown for bad tool arguments. Becomes an error result, not a protocol failure. */
-internal class ToolInputException(message: String) : RuntimeException(message)
-
 /**
- * Checks a tool call's arguments against the tool's schema before anything runs. A misspelled name or a
+ * Checks an assistant's tool call against the tool's schema before anything runs, on the server and on the phone. A misspelled name or a
  * value of the wrong kind used to read as "not given", so `allergens` sent as an object saved a food
  * without its allergens, and the caller was told all went well.
  *
  * Models often send the right value in the wrong wrapping ("3" for 3, a list as JSON text), and that is
  * unwrapped rather than refused. Missing arguments are left to the tools, which say what they need.
  */
-internal object ToolArguments {
-    /** [args] with values unwrapped, or a [ToolInputException] that names every problem at once. */
-    fun check(tool: String, properties: JsonObject, args: JsonObject): JsonObject {
+object ToolArguments {
+    /** [args] with values unwrapped, or [refuse] thrown with every problem named at once. */
+    fun check(tool: String, properties: JsonObject, args: JsonObject, refuse: (String) -> Exception): JsonObject {
         val problems = mutableListOf<String>()
         val out = fields(properties, args, "", problems)
         if (problems.isEmpty()) return out
         val names = if (problems.any { it.startsWith("unknown argument") }) ". $tool takes: ${properties.keys.joinToString().ifEmpty { "no arguments" }}" else ""
-        throw ToolInputException(problems.take(MOST_PROBLEMS).joinToString("; ") + names)
+        throw refuse(problems.take(MOST_PROBLEMS).joinToString("; ") + names)
     }
 
     private fun fields(properties: JsonObject, args: JsonObject, at: String, problems: MutableList<String>): JsonObject = JsonObject(
@@ -71,8 +68,9 @@ internal object ToolArguments {
                 when {
                     list != null -> JsonArray(list.mapIndexed { i, el -> if (items == null) el else value(items, el, "$at[$i]", problems) })
                     text != null && text.isBlank() -> JsonNull
-                    // "a, b" for a list of names: Args.strings splits it.
-                    text != null && (items?.get("type") as? JsonPrimitive)?.contentOrNull == "string" -> v
+                    // "a, b" for a list of names.
+                    text != null && (items?.get("type") as? JsonPrimitive)?.contentOrNull == "string" ->
+                        JsonArray(text.split(',').map { it.trim() }.filter { it.isNotEmpty() }.map { JsonPrimitive(it) })
                     else -> wrong("a list")
                 }
             }
@@ -96,7 +94,7 @@ internal object ToolArguments {
     private fun brief(v: JsonElement): String = v.toString().let { if (it.length > 60) it.take(60) + "…" else it }
 
     /** The argument [name] was probably meant to be: the same but for case, underscores or a plural, a near miss, or one that contains it. */
-    internal fun closest(name: String, known: Collection<String>): String? {
+    fun closest(name: String, known: Collection<String>): String? {
         fun plain(s: String) = s.lowercase().filter { it.isLetterOrDigit() }.removeSuffix("s")
         val n = plain(name)
         if (n.isEmpty()) return null
@@ -130,12 +128,10 @@ internal object ToolArguments {
         else -> emptyList()
     }
 
-    private const val MOST_PROBLEMS = 8
-}
+    /** What to say when a recipe has [fields] its format doesn't. */
+    fun unknownRecipeFields(fields: List<String>): String =
+        "the recipe format has no ${fields.take(8).joinToString { "'$it'" }}" + (if (fields.size > 8) " and ${fields.size - 8} more" else "") +
+            ". An ingredient has name, quantity, unit, prep, role and foodId; a step has text. Nothing was saved."
 
-/** The constant called [text], ignoring case and with spaces or hyphens for underscores, or an error that lists the choices. */
-internal inline fun <reified E : Enum<E>> choice(argument: String, text: String): E {
-    val key = text.trim().uppercase().replace(' ', '_').replace('-', '_')
-    return enumValues<E>().firstOrNull { it.name == key }
-        ?: throw ToolInputException("$argument is one of ${enumValues<E>().joinToString { it.name.lowercase() }}, not '$text'")
+    private const val MOST_PROBLEMS = 8
 }

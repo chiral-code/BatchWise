@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.agent
 
+import io.github.wellnoted.batchwise.core.agent.ToolArguments
 import io.github.wellnoted.batchwise.data.AppCatalog
 import io.github.wellnoted.batchwise.data.AreaEdits
 import io.github.wellnoted.batchwise.data.Balance
@@ -232,7 +233,9 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("entry_id", "Entry id from get_plan", required = true); str("person", "Person id", required = true)
             num("scale", "Multiple of their whole portion (default: as it is). 1.5 is half as much again of everything")
             num("share", "The part of the whole recipe they had, e.g. 0.5; 0 goes back to a portion sized to their targets"); int("split", "They had one of this many equal shares of the whole recipe")
-            arr("amounts", "What they had of single ingredients, when only some changed: [{ingredient (its name, or position from 0), quantity, unit}]. Each is the total eaten, e.g. 4 ITEM for 4 eggs. An empty list clears them")
+            arr("amounts", "What they had of single ingredients, when only some changed: [{ingredient (its name, or position from 0), quantity, unit}]. Each is the total eaten, e.g. 4 ITEM for 4 eggs. An empty list clears them") {
+                str("ingredient", "Its name, or position from 0", required = true); num("quantity", "The total eaten", required = true); str("unit", "e.g. ITEM or G", required = true)
+            }
         },
         spec(
             "remove_meal",
@@ -259,7 +262,9 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("name", "Ingredient name exactly as in recipes", required = true); str("food_id", "Food id from search_foods", required = true)
         },
         spec("confirm_ingredient_matches", "Confirm many ingredient names at once, as one change. Each applies to every recipe using that name and is remembered. Use dry_run first to check what each id is.") {
-            arr("matches", "[{name, food_id}]: the ingredient name exactly as in recipes, and the chosen food id", required = true)
+            arr("matches", "[{name, food_id}]: the ingredient name exactly as in recipes, and the chosen food id", required = true) {
+                str("name", "The ingredient name", required = true); str("food_id", "The chosen food", required = true)
+            }
             bool("dry_run", "Only check: show what each id is (name, category, kcal) without saving, so the choices can be verified first")
         },
         spec("mark_not_food", "Say ingredient names aren't food (foil, parchment, skewers, 'garnish of choice'), so they leave the match queue for good. Equipment like foil is recognised already.") {
@@ -272,7 +277,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("food_id", "Food id", required = true)
             str("aisle", "Shopping list section, e.g. 'International', 'Canned & dry goods', 'Produce'"); str("category", "Category")
             str("role", "PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED")
-            obj("grams_per", "Weight of one count unit in grams, e.g. {\"can\": 400}"); num("density_g_per_ml", "Grams per ml")
+            numbers("grams_per", "Weight of one count unit in grams, e.g. {\"can\": 400}"); num("density_g_per_ml", "Grams per ml")
         },
         spec("map_product", "Remember which store product to buy for a food, for package rounding and cart links. For Walmart, product is the walmart.com link or item id. store_id 'home' means the household grows or always has it (never bought); then name says what to use.") {
             str("food_id", "Food id", required = true); str("store_id", "Store id (default walmart)"); str("product", "Walmart link/item id, or another store's SKU")
@@ -285,7 +290,9 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         ) {
             str("store_id", "Store (from list_stores) for every item, unless an item says otherwise")
             str("date", "yyyy-MM-dd the prices were seen (the receipt's date; default today)"); str("source", "receipt, price tag or shelf (default receipt)")
-            arr("items", "{food_id, name (as sold, e.g. 'Mae Ploy Red Curry Paste 14 oz'), price_cents (for one package), package_amount?, package_unit? (OZ, LB, G, FL_OZ, ITEM…), sku?, store_id?}. For an item bought several times, give the price of one.", required = true)
+            arr("items", "{food_id, name (as sold, e.g. 'Mae Ploy Red Curry Paste 14 oz'), price_cents (for one package), package_amount?, package_unit? (OZ, LB, G, FL_OZ, ITEM…), sku?, store_id?}. For an item bought several times, give the price of one.", required = true) {
+                str("food_id", "Food id", required = true); str("name", "As sold", required = true); num("price_cents", "For one package", required = true); num("package_amount", "Package size"); str("package_unit", "Its unit"); str("sku", "Store item number"); str("store_id", "Store id")
+            }
         },
         spec("list_stores", "The household's stores, the default store, and which foods are always bought at each.") {},
         spec("add_store", "Add a store the household shops at, e.g. 'H Mart' or 'Costco'. Returns its store_id for route_food and map_product. Only when the user asks.") {
@@ -300,7 +307,9 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                 "Give a food_id (search_foods, or add_food for household goods) when it should merge with recipe needs and use mapped products for cart links.",
         ) {
             str("trip", "A trip id from get_household trips, for that party's own list; \"home\" for the household's. Left out, it's the one for the person using this phone (their trip while their travel mode is on, else the household's)")
-            arr("items", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}", required = true)
+            arr("items", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}", required = true) {
+                str("name", "What to buy", required = true); num("quantity", "How much"); str("unit", "Default ITEM"); str("food_id", "Food id"); str("store_id", "Store id"); str("section", "Aisle"); str("note", "Note"); bool("keep", "Stays after it's bought"); str("for_date", "yyyy-MM-dd")
+            }
         },
         spec("list_extra_items", "Everything added to the shopping list by hand (the household's, or a trip's own with trip), with ids, including items kept between trips and ones for later dates.") {
             str("trip", "A trip id from get_household trips, for that party's own hand-added items; \"home\" for the household's. Left out, it's the one for the person using this phone (their trip while their travel mode is on, else the household's)")
@@ -320,7 +329,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("role", "PROTEIN, CARB, FAT, VEG, FLAVOR (default) or FIXED: how portioning may scale it")
             str("store_section", "Aisle for shopping lists, e.g. 'International' or 'Household'"); str("category", "e.g. 'Sauces and condiments'")
             strArray("allergens", "Any of DAIRY, EGG, GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME, FISH, SHELLFISH, RED_MEAT, PORK, POULTRY, OTHER_ANIMAL, HONEY, ALCOHOL. Shown as unconfirmed until a person checks.")
-            obj("grams_per", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert")
+            numbers("grams_per", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert")
             num("density_g_per_ml", "Grams per ml, so cups and spoons convert")
             strArray("match_names", "Ingredient names (as in recipes) that mean this food"); str("store_id", "Store it's always bought at (from list_stores), or 'home'")
         },
@@ -336,13 +345,19 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         },
         spec("list_areas", "The household's storage areas: id, name, type (fridge, freezer, pantry, other) and how many items sit in each. Use an area's id or name with get_inventory and move_inventory. Add, rename and remove areas in the app.") {},
         spec("add_purchase", "Put things just bought (or given) into the inventory, as one change. Each joins the same item when it keeps (more cans) or becomes a new item dated today in the usual place for its kind. Counts default to one item.") {
-            arr("items", "[{name, food_id?, count? (default 1), unit? (ITEM, CAN, OZ, LB, G, … default ITEM), unit_size? and unit_size_unit? (one pack's size, e.g. 24 OZ: packs with a weight are tracked by weight, except things used whole like cans and eggs), location? (default: where it usually goes), expires? (only a date printed on the pack), note?}]", required = true)
+            arr("items", "[{name, food_id?, count? (default 1), unit? (ITEM, CAN, OZ, LB, G, … default ITEM), unit_size? and unit_size_unit? (one pack's size, e.g. 24 OZ: packs with a weight are tracked by weight, except things used whole like cans and eggs), location? (default: where it usually goes), expires? (only a date printed on the pack), note?}]", required = true) {
+                str("name", "What it is", required = true); str("food_id", "Food id"); num("count", "Default 1"); str("unit", "Default ITEM"); num("unit_size", "One pack's size"); str("unit_size_unit", "Its unit"); str("location", "fridge, freezer, pantry or other"); str("expires", "yyyy-MM-dd, printed on the pack"); str("note", "Note")
+            }
         },
         spec("adjust_inventory", "Change counts by how many units were used or added, as one change: {id, by} with by -1 for 'used a can', +6 for 'bought six'. A count stops at zero, where the item is out. Only when the user says something was used, bought or thrown out.") {
-            arr("items", "[{id, by}]: the item id (get_inventory) and units to add (positive) or take (negative)", required = true)
+            arr("items", "[{id, by}]: the item id (get_inventory) and units to add (positive) or take (negative)", required = true) {
+                str("id", "Item id", required = true); num("by", "Units to add or take", required = true)
+            }
         },
         spec("set_inventory_level", "Say items are opened, running low, out, or back in stock (in_stock), as one change. Opening something shortens how long it keeps; out empties its count.") {
-            arr("items", "[{id, level}]: level is in_stock, opened, low or out", required = true)
+            arr("items", "[{id, level}]: level is in_stock, opened, low or out", required = true) {
+                str("id", "Item id", required = true); str("level", "in_stock, opened, low or out", required = true)
+            }
         },
         spec("move_inventory", "Move an item to another storage area, or to the fridge, freezer, pantry or other, e.g. freezing leftovers or thawing something for tomorrow. Name the place with area (id or name), or with to (a type) when there is only one area of it; with several, ask which. Moving to another type starts its keeping time again there. With count, only that many units move.") {
             str("id", "Item id", required = true); str("to", "fridge, freezer, pantry or other (optional when area is given)"); str("area", "Storage area id or name"); num("count", "Units to move (default all)")
@@ -368,7 +383,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("from", "yyyy-MM-dd (with recipe_ids; default the cook date)"); str("to", "yyyy-MM-dd (default from + 6 days)")
             str("recipe_id", "Or: a recipe cooked without a plan"); num("servings", "With recipe_id: servings cooked (default the recipe's)")
             int("leftovers", "With recipe_id: portions boxed for later (default none)"); str("leftover_location", "With recipe_id: fridge (default) or freezer")
-            str("date", "yyyy-MM-dd it was cooked (default today)"); obj("cooked_grams", "Recipe id → weight of the finished batch in grams, to size each container")
+            str("date", "yyyy-MM-dd it was cooked (default today)"); numbers("cooked_grams", "Recipe id → weight of the finished batch in grams, to size each container")
             bool("apply", "Save it (default true); false previews")
         },
         spec("mark_eaten", "Record that people ate a planned meal (or didn't, with eaten=false). For a meal cooked ahead or a leftover, each person's container comes out of the fridge; the last one removes the batch.") {
@@ -404,7 +419,11 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         },
     )
 
-    fun execute(name: String, input: JsonObject): ToolOutcome = try {
+    private val properties = specs.associate { it.name to it.schema["properties"]!!.jsonObject }
+
+    /** Runs [name]. Its arguments are checked first ([ToolArguments]), so nothing the model sent is dropped without a word. */
+    fun execute(name: String, arguments: JsonObject): ToolOutcome = try {
+        val input = properties[name]?.let { ToolArguments.check(name, it, arguments, ::ToolInputError) } ?: arguments
         when (name) {
             "get_household" -> household()
             "export_meals_csv" -> exportMealsCsv(input)
@@ -895,6 +914,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         val o = a["recipe"] as? JsonObject ?: throw ToolInputError("recipe object is required")
         val parsed = runCatching { AppJson.decodeFromJsonElement(Recipe.serializer(), o) }
             .getOrElse { throw ToolInputError("recipe isn't valid BatchWise JSON: ${it.message?.take(300)}") }
+        ToolArguments.unknownFields(o, Recipe.serializer().descriptor).let { if (it.isNotEmpty()) throw ToolInputError(ToolArguments.unknownRecipeFields(it)) }
         val parent = a.strOrNull("variant_of")?.let { store.recipe(it) ?: throw ToolInputError("no recipe $it to make a variation of") }
         if (parent != null && parent.id == parsed.id) throw ToolInputError("a variation needs its own id, not the original's")
         val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputError("category is breakfast, main or snack") }
@@ -1480,8 +1500,18 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
         fun int(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "integer"); put("description", d) }, required)
         fun strArray(n: String, d: String, required: Boolean = false) =
             add(n, buildJsonObject { put("type", "array"); put("description", d); putJsonObject("items") { put("type", "string") } }, required)
-        fun arr(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "array"); put("description", d); put("items", buildJsonObject { put("type", "object") }) }, required)
+        /** A list of objects with the fields [item] names. */
+        fun arr(n: String, d: String, required: Boolean = false, item: SchemaBuilder.() -> Unit) = add(n, buildJsonObject {
+            put("type", "array"); put("description", d)
+            val b = SchemaBuilder().apply(item)
+            putJsonObject("items") {
+                put("type", "object"); putJsonObject("properties") { b.props.forEach { (k, v) -> put(k, v) } }
+                if (b.required.isNotEmpty()) putJsonArray("required") { b.required.forEach { add(it) } }
+            }
+        }, required)
         fun obj(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "object"); put("description", d) }, required)
+        /** An object whose every value is a number, by names the caller chooses. */
+        fun numbers(n: String, d: String) = add(n, buildJsonObject { put("type", "object"); put("description", d); putJsonObject("additionalProperties") { put("type", "number") } }, false)
         fun bool(n: String, d: String, required: Boolean = false) = add(n, buildJsonObject { put("type", "boolean"); put("description", d) }, required)
     }
 
