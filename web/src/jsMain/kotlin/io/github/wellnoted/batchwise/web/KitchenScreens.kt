@@ -85,17 +85,22 @@ fun KitchenScreen(model: KitchenModel, router: Router) {
 private fun AreaList(model: KitchenModel) {
     val counts = model.items.orEmpty().groupingBy { it.areaId }.eachCount()
     Ul(attrs = { classes("list", "area-list") }) {
-        Li(attrs = { if (model.area == null) classes("on"); onClick { model.area = null } }) {
-            Span(attrs = { classes("grow") }) { Text("Everything") }
-            Span(attrs = { classes("small", "muted") }) { Text(model.items.orEmpty().size.toString()) }
+        Li(attrs = { if (model.area == null) classes("on") }) {
+            Button(attrs = { attr("aria-pressed", (model.area == null).toString()); onClick { model.area = null } }) {
+                Span(attrs = { classes("grow") }) { Text("Everything") }
+                Span(attrs = { classes("small", "muted") }) { Text(model.items.orEmpty().size.toString()) }
+            }
         }
         model.areas.forEach { a ->
-            Li(attrs = { if (model.area == a.id) classes("on"); onClick { model.area = a.id } }) {
-                Div(attrs = { classes("grow") }) {
-                    P { Text(a.name) }
-                    P(attrs = { classes("small", "muted") }) { Text(a.type.replaceFirstChar { it.uppercase() }) }
+            Li(attrs = { if (model.area == a.id) classes("on") }) {
+                Button(attrs = { attr("aria-pressed", (model.area == a.id).toString()); onClick { model.area = a.id } }) {
+                    Span(attrs = { classes("grow") }) {
+                        Text(a.name)
+                        val type = a.type.replaceFirstChar { it.uppercase() }
+                        if (type != a.name) Span(attrs = { classes("small", "muted", "area-type") }) { Text(type) }
+                    }
+                    Span(attrs = { classes("small", "muted") }) { Text((counts[a.id] ?: 0).toString()) }
                 }
-                Span(attrs = { classes("small", "muted") }) { Text((counts[a.id] ?: 0).toString()) }
             }
         }
     }

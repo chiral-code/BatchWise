@@ -21,6 +21,7 @@ import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.people.Sex
 import io.github.wellnoted.batchwise.core.planning.BalanceSettings
+import kotlin.math.roundToInt
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
@@ -29,6 +30,7 @@ import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.H1
+import org.jetbrains.compose.web.dom.H2
 import org.jetbrains.compose.web.dom.H3
 import org.jetbrains.compose.web.dom.Img
 import org.jetbrains.compose.web.dom.Input
@@ -42,7 +44,6 @@ import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.TextArea
 import org.jetbrains.compose.web.dom.Ul
-import kotlin.math.roundToInt
 
 private val ALLERGENS = DietRule.PRESETS.filter { it.id.startsWith("allergen_") }
 private val DIETS = DietRule.PRESETS.filterNot { it.id.startsWith("allergen_") }
@@ -102,7 +103,7 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
     groups.forEach { (kind, label) ->
         val people = h.people.filter { it.kind == kind }
         if (people.isEmpty()) return@forEach
-        H3 { Text(label) }
+        H2(attrs = { classes("title") }) { Text(label) }
         Ul(attrs = { classes("list") }) {
             people.forEach { p ->
                 Li {

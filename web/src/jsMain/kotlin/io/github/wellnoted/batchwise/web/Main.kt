@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.people.Avatars
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.web.attributes.AttrsScope
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.disabled
 import org.jetbrains.compose.web.dom.A
@@ -19,7 +20,6 @@ import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.H1
 import org.jetbrains.compose.web.dom.H2
-import org.jetbrains.compose.web.dom.H3
 import org.jetbrains.compose.web.dom.Img
 import org.jetbrains.compose.web.dom.Input
 import org.jetbrains.compose.web.dom.Label
@@ -31,6 +31,7 @@ import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.Ul
 import org.jetbrains.compose.web.renderComposable
+import org.w3c.dom.HTMLAnchorElement
 import org.w3c.dom.events.KeyboardEvent
 
 fun main() {
@@ -79,21 +80,38 @@ class Router {
         private set
 
     init {
-        window.addEventListener("popstate", { current().let { (p, s) -> place = p; sub = s } })
+        window.addEventListener("popstate", { current().let { (p, s) -> place = p; sub = s }; nameTab() })
+        nameTab()
     }
 
     fun go(p: Place, inside: String? = null) {
         if (p == place && inside == sub) return
-        window.history.pushState(null, "", p.href + (inside?.let { "/" + BatchWiseApi.enc(it) } ?: ""))
+        window.history.pushState(null, "", href(p, inside))
+        val moved = p != place
         place = p
         sub = inside
-        document.title = if (p == Place.Home) "BatchWise" else "${p.label} · BatchWise"
+        nameTab()
+        if (moved) window.scrollTo(0.0, 0.0)
+    }
+
+    fun href(p: Place, inside: String? = null) = p.href + (inside?.let { "/" + BatchWiseApi.enc(it) } ?: "")
+
+    private fun nameTab() {
+        document.title = if (place == Place.Home) "BatchWise" else "${place.label} · BatchWise"
     }
 
     private fun current(): Pair<Place, String?> {
         val parts = window.location.pathname.removePrefix("/app").trim('/').split('/')
         val place = Place.entries.firstOrNull { it.path == parts.first() } ?: Place.Home
         return place to parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { decodeURIComponent(it) }
+    }
+}
+
+/** Follows a link inside the app. With Ctrl, Cmd or Shift it opens in a new tab or window, as links do. */
+internal fun AttrsScope<HTMLAnchorElement>.opens(go: () -> Unit) = onClick { e ->
+    if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault()
+        go()
     }
 }
 
@@ -154,7 +172,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                     classes("rail-item")
                     if (!p.primary) classes("secondary")
                     if (router.place == p) attr("aria-current", "page")
-                    onClick { e -> e.preventDefault(); router.go(p) }
+                    opens { router.go(p) }
                 }) {
                     Span(attrs = { classes("pill") }) {
                         Icon(p.icon)
@@ -181,7 +199,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
             // The plan screens and recipe flags read people from this: the household at home, or the traveller's party.
             val household = overview.household?.shownTo(me)
             when {
-                router.place == Place.Home -> HomeScreen(api, me, overview, router)
+                router.place == Place.Home -> HomeScreen(api, me, overview, router, inbox.unread) { scope.launch { session.signOut() } }
                 (router.place == Place.Day || router.place == Place.Week) && household != null ->
                     PlanScreen(plan, calendar, household, me, dayFirst = router.place == Place.Day, water = water)
                 router.place == Place.Recipes && household != null -> RecipesScreen(api, router, household, me)
@@ -202,7 +220,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
 // ---- Home: the household at a glance ----
 
 @Composable
-private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, router: Router) {
+private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, router: Router, unread: Int, onSignOut: () -> Unit) {
     val o = model.overview
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
@@ -212,6 +230,15 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
             }
         }
     }
+    // A small screen's bottom bar only has room for the main places; the others are here.
+    Nav(attrs = { classes("row", "more-places"); attr("aria-label", "More") }) {
+        Place.entries.filter { !it.primary }.forEach { p ->
+            A(href = p.href, attrs = { classes("chip"); opens { router.go(p) } }) {
+                Text(p.label + if (p == Place.Inbox && unread > 0) " ($unread)" else "")
+            }
+        }
+        Button(attrs = { classes("chip"); onClick { onSignOut() } }) { Text("Sign out") }
+    }
     model.error?.let { Div(attrs = { classes("banner", "error") }) { Text(it) } }
     if (o == null) {
         P(attrs = { classes("muted") }) { Text("Loading…") }
@@ -220,7 +247,7 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
     o.warnings.forEach { Div(attrs = { classes("banner") }) { Text(it) } }
     Div(attrs = { classes("grid") }) {
         Div(attrs = { classes("card") }) {
-            H3 { Text("Today") }
+            H2(attrs = { classes("title") }) { Text("Today") }
             P(attrs = { classes("muted", "small") }) { Text(me.today) }
             if (o.meals.isEmpty()) {
                 P(attrs = { classes("muted") }) { Text("Nothing planned.") }
@@ -240,7 +267,7 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
         }
         val trip = me.tripIn(o.household)?.let { Trips.trip(o.household, it) }
         Div(attrs = { classes("card") }) {
-            H3 { Text(if (trip != null) "Your trip" else "Household") }
+            H2(attrs = { classes("title") }) { Text(if (trip != null) "Your trip" else "Household") }
             Ul(attrs = { classes("list") }) {
                 o.household.shownTo(me).members().forEach { p ->
                     Li {
@@ -265,11 +292,11 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
             }
         }
         Div(attrs = { classes("card", "filled") }) {
-            H3 { Text("Recipes") }
+            H2(attrs = { classes("title") }) { Text("Recipes") }
             P(attrs = { classes("stat") }) { Text(o.recipes.toString()) }
         }
         Div(attrs = { classes("card", "filled") }) {
-            H3 { Text("Waiting for approval") }
+            H2(attrs = { classes("title") }) { Text("Waiting for approval") }
             P(attrs = { classes("stat") }) { Text(o.pendingProposals.toString()) }
             if (o.pendingProposals > 0) Div(attrs = { classes("row") }) {
                 Button(attrs = { classes("btn", "tonal"); onClick { router.go(Place.Proposals) } }) { Text("Review") }
@@ -287,7 +314,7 @@ private fun SignInAnotherBrowser(api: BatchWiseApi, o: Overview) {
     var person by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     Div(attrs = { classes("card", "stack") }) {
-        H3 { Text("Sign in another browser") }
+        H2(attrs = { classes("title") }) { Text("Sign in another browser") }
         val current = offer
         if (current != null) {
             P(attrs = { classes("qr-code") }) { Text(current.code) }
@@ -295,9 +322,9 @@ private fun SignInAnotherBrowser(api: BatchWiseApi, o: Overview) {
         } else {
             P(attrs = { classes("muted", "small") }) { Text("Get a one-time code for another computer.") }
             Div(attrs = { classes("row") }) {
-                Span(attrs = { classes("chip"); if (person == null) classes("on"); onClick { person = null } }) { Text("Household") }
+                Button(attrs = { classes("chip"); if (person == null) classes("on"); attr("aria-pressed", (person == null).toString()); onClick { person = null } }) { Text("Household") }
                 o.household.people.filter { it.kind.name == "MEMBER" }.forEach { p ->
-                    Span(attrs = { classes("chip"); if (person == p.id) classes("on"); onClick { person = p.id } }) { Text(p.name) }
+                    Button(attrs = { classes("chip"); if (person == p.id) classes("on"); attr("aria-pressed", (person == p.id).toString()); onClick { person = p.id } }) { Text(p.name) }
                 }
             }
             Div(attrs = { classes("row") }) {
@@ -338,7 +365,7 @@ private fun SignInScreen(session: SessionModel, message: String?) {
         }
     }
 
-    Div(attrs = { classes("signin") }) {
+    Main(attrs = { classes("signin") }) {
         Div(attrs = { classes("brand") }) { Icon("i-kitchen"); H1 { Text("BatchWise") } }
         P(attrs = { classes("muted") }) { Text("Sign this browser in to your household. It becomes its own device you can sign out or revoke on its own.") }
         message?.let { Div(attrs = { classes("banner") }) { Text(it) } }

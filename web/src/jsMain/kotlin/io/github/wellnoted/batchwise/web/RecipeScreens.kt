@@ -14,10 +14,12 @@ import io.github.wellnoted.batchwise.core.recipe.Step
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
+import kotlinx.browser.window
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.web.attributes.InputType
 import org.jetbrains.compose.web.attributes.disabled
+import org.jetbrains.compose.web.dom.A
 import org.jetbrains.compose.web.dom.Button
 import org.jetbrains.compose.web.dom.Div
 import org.jetbrains.compose.web.dom.H1
@@ -76,7 +78,8 @@ fun RecipesScreen(api: BatchWiseApi, router: Router, household: Household, me: W
         Button(attrs = { classes("btn", "tonal"); onClick { importing = true } }) { Text("Import from a link") }
     }
 
-    Div(attrs = { classes("recipes-split") }) {
+    // Too narrow for both, the screen shows the list or what's open.
+    Div(attrs = { classes("recipes-split"); if (reviewing || router.sub != null) classes("opened") }) {
         Div(attrs = { classes("recipe-list") }) {
             Div(attrs = { classes("field") }) {
                 Input(InputType.Search, attrs = {
@@ -95,9 +98,11 @@ fun RecipesScreen(api: BatchWiseApi, router: Router, household: Household, me: W
                 list.results.forEach { d ->
                     Li(attrs = {
                         if (router.sub == d.id && !reviewing) classes("on")
-                        onClick { reviewing = false; router.go(Place.Recipes, d.id) }
                     }) {
-                        Div(attrs = { classes("grow") }) {
+                        A(href = router.href(Place.Recipes, d.id), attrs = {
+                            if (router.sub == d.id && !reviewing) attr("aria-current", "true")
+                            opens { reviewing = false; router.go(Place.Recipes, d.id); if (window.innerWidth <= 1100) window.scrollTo(0.0, 0.0) }
+                        }) {
                             P { Text(d.title) }
                             P(attrs = { classes("small", "muted") }) {
                                 Text(listOfNotNull(
@@ -117,6 +122,7 @@ fun RecipesScreen(api: BatchWiseApi, router: Router, household: Household, me: W
             if (!list.loading && list.results.isEmpty()) P(attrs = { classes("muted") }) { Text("No recipes match.") }
         }
         Div(attrs = { classes("recipe-pane") }) {
+            Button(attrs = { classes("btn", "text", "back-to-list"); onClick { reviewing = false; router.go(Place.Recipes) } }) { Text("‹ All recipes") }
             when {
                 reviewing -> ReviewPane(review)
                 router.sub != null -> RecipeDetailPane(api, router.sub!!, household, me, router)

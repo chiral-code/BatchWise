@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDates
+import kotlin.math.roundToInt
 import kotlinx.browser.document
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,9 +30,9 @@ import org.jetbrains.compose.web.dom.Select
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.Ul
+import org.w3c.dom.HTMLElement
 import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
-import kotlin.math.roundToInt
 
 /**
  * The people the plan screens show, for names and initials: the household's members, or on a trip the whole
@@ -149,7 +150,11 @@ private fun WeekGrid(model: PlanModel, household: Household, week: PlanDaysView,
     val names = household.members().associate { it.id to it.name }
     var dragging by remember { mutableStateOf<String?>(null) }
     val occs = occasions(week)
-    Div(attrs = { classes("week-grid"); attr("role", "grid") }) {
+    // On a small screen the week scrolls sideways: bring the chosen day into view.
+    LaunchedEffect(model.selected, week.days.first().date) {
+        document.querySelector(".week-grid .day-head.on")?.asDynamic()?.scrollIntoView(js("({block: 'nearest', inline: 'center'})"))
+    }
+    Div(attrs = { classes("week-grid"); attr("role", "group"); attr("aria-label", "The week's meals") }) {
         Div(attrs = { classes("corner") })
         week.days.forEach { d ->
             Button(attrs = {
@@ -346,8 +351,27 @@ internal fun Dialog(title: String, onClose: () -> Unit, content: @Composable () 
         document.addEventListener("keydown", listener)
         onDispose { document.removeEventListener("keydown", listener) }
     }
+    // The keyboard goes into the dialog, stays there with Tab, and returns to where it was.
+    DisposableEffect(Unit) {
+        val before = document.activeElement as? HTMLElement
+        val dialog = document.querySelectorAll(".dialog").let { it.item(it.length - 1) } as? HTMLElement
+        dialog?.focus()
+        val keepIn: (Event) -> Unit = { e ->
+            val k = e as KeyboardEvent
+            val stops = dialog?.querySelectorAll("a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")
+            if (k.key == "Tab" && stops != null && stops.length > 0) {
+                val first = stops.item(0) as HTMLElement
+                val last = stops.item(stops.length - 1) as HTMLElement
+                val at = document.activeElement
+                if (k.shiftKey && (at == first || at == dialog)) { e.preventDefault(); last.focus() }
+                else if (!k.shiftKey && at == last) { e.preventDefault(); first.focus() }
+            }
+        }
+        dialog?.addEventListener("keydown", keepIn)
+        onDispose { before?.focus() }
+    }
     Div(attrs = { classes("scrim"); onClick { e -> if (e.target == e.currentTarget) onClose() } }) {
-        Div(attrs = { classes("dialog"); attr("role", "dialog"); attr("aria-label", title) }) {
+        Div(attrs = { classes("dialog"); attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", title); attr("tabindex", "-1") }) {
             Div(attrs = { classes("row") }) {
                 H2(attrs = { classes("grow") }) { Text(title) }
                 Button(attrs = { classes("btn", "text"); onClick { onClose() } }) { Text("Close") }
