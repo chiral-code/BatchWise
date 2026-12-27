@@ -67,12 +67,33 @@ class AuditLog(dir: Path) {
         val l = log()
         val bytes = (json.encodeToString(AuditEvent.serializer(), e) + "\n").toByteArray()
         synchronized(this) {
-            val offset = if (Files.exists(file)) Files.size(file) else 0L
-            Files.write(file, bytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+            val offset = appendLine(bytes)
             l.entries += FileStore.AuditIndex(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toSet(), e.undoOf, e.deviceId)
             l.where += Live(offset, bytes.size - 1)
         }
     }
+
+    /**
+     * Writes one line (which ends in a newline) at the end of the live file, through to the disk, and
+     * returns where it starts. A file cut off mid-line, by a crash or a full disk, first gets the newline
+     * it lacks. Otherwise the new event would join the broken line and be unreadable at the next start.
+     */
+    private fun appendLine(bytes: ByteArray): Long =
+        FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE).use { ch ->
+            val size = ch.size()
+            val torn = size > 0 && ByteBuffer.allocate(1).let { last -> ch.read(last, size - 1); last.get(0) != '\n'.code.toByte() }
+            val buf = ByteBuffer.wrap(if (torn) byteArrayOf('\n'.code.toByte()) + bytes else bytes)
+            try {
+                ch.position(size)
+                while (buf.hasRemaining()) ch.write(buf)
+                ch.force(false)
+            } catch (e: java.io.IOException) {
+                // Leave no half-written line behind.
+                runCatching { ch.truncate(size) }
+                throw e
+            }
+            if (torn) size + 1 else size
+        }
 
     /** The full events for [pick] (positions in [entries]), in log order, numbered as the index numbers them. */
     fun read(pick: (List<FileStore.AuditIndex>) -> List<Int>): List<AuditEvent> {

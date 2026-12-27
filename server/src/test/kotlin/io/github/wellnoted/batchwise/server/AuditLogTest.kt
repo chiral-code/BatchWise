@@ -108,6 +108,24 @@ class AuditLogTest {
     }
 
     @Test
+    fun anEventAfterATornLineIsNotLost() = runBlocking<Unit> {
+        // Power went out halfway through writing the last event, so the log ends without a newline.
+        val (dir, _) = seeded(3)
+        val log = dir.resolve("audit.jsonl")
+        val whole = Files.readAllBytes(log)
+        Files.write(log, whole.copyOf(whole.size - 200))
+
+        val s = BatchWiseService(FileStore(dir))
+        s.submit(admin, "After the crash", listOf(Change.UpsertRecipe(bigRecipe(9))))
+        val live = s.store.auditIndex.map { it.summary }
+        assertEquals("After the crash", live.last())
+        // The next start reads the same history, and phones still get the new event.
+        val again = BatchWiseService(FileStore(dir))
+        assertEquals(live, again.store.auditIndex.map { it.summary })
+        assertEquals("After the crash", again.syncChanges(admin, 0, 500).events.last().summary)
+    }
+
+    @Test
     fun oldUnnumberedEventsAreNumberedAndFoundById() = runBlocking<Unit> {
         // Lines from before events had numbers or ids, then a blank line, then a numbered one.
         val dir = Files.createTempDirectory("bw-legacy")

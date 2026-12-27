@@ -15,9 +15,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 /**
@@ -34,7 +37,7 @@ import java.util.UUID
  * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed,
  *   with older events moved to `audit-archive/` ([AuditLog])
  *
- * Writes are serialised by a mutex and land atomically (temp file + rename),
+ * Writes are serialised by a mutex and land atomically (temp file, flushed to disk, then a rename),
  * so a crash never leaves a half-written file. That's enough for one household.
  */
 class FileStore(private val dir: Path) {
@@ -248,8 +251,10 @@ class FileStore(private val dir: Path) {
     suspend fun <T> updateBrowserLogins(block: (List<TokenRecord>, List<BrowserLogin>) -> Triple<List<TokenRecord>, List<BrowserLogin>, T>): T =
         mutex.withLock {
             val before = tokens
-            val (t, l, result) = block(before, browserLogins)
-            writeAtomic(browserLoginsFile, json.encodeToString(ListSerializer(BrowserLogin.serializer()), l))
+            val logins = browserLogins
+            val (t, l, result) = block(before, logins)
+            // A waiting browser asks every couple of seconds, and most of those change nothing.
+            if (l != logins) writeAtomic(browserLoginsFile, json.encodeToString(ListSerializer(BrowserLogin.serializer()), l))
             if (t != before) writeTokens(t)
             result
         }
@@ -277,7 +282,12 @@ class FileStore(private val dir: Path) {
 
     private fun writeAtomic(file: Path, text: String) {
         val tmp = file.resolveSibling(file.fileName.toString() + ".tmp")
-        Files.writeString(tmp, text)
+        // On the disk before the rename, or a power cut could leave the new name pointing at an empty file.
+        FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { ch ->
+            val buf = ByteBuffer.wrap(text.toByteArray())
+            while (buf.hasRemaining()) ch.write(buf)
+            ch.force(true)
+        }
         Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 }
