@@ -157,6 +157,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         return result
     }
 
+    /** Runs [block], which only reads, with everything it reads from the same moment. */
+    fun <T> atOneMoment(block: () -> T): T = db.transactionWithResult { block() }
+
     /** Runs [block] as one transaction: all of its writes, or none if it throws. */
     fun <T> atomically(block: () -> T): T = write(block)
 

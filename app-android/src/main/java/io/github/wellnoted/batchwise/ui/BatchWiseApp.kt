@@ -88,6 +88,8 @@ private object Routes {
     const val REVIEW = "review"
     const val PERSON = "person/{id}"
     const val HISTORY = "history"
+    const val BACKUP = "backup?setup={setup}"
+    fun backup(setup: Boolean = false) = "backup?setup=${if (setup) "1" else ""}"
     const val SYNC = "sync"
     const val PROPOSALS = "proposals"
     const val PRODUCTS = "products"
@@ -207,6 +209,7 @@ fun BatchWiseApp() {
             proposals = { nav.navigate(Routes.PROPOSALS) },
             sync = { nav.navigate(Routes.SYNC) },
             history = { nav.navigate(Routes.HISTORY) },
+            backup = { nav.navigate(Routes.backup()) },
             appearance = { nav.navigate(Routes.APPEARANCE) },
             accessibility = { nav.navigate(Routes.ACCESSIBILITY) },
             balancing = { nav.navigate(Routes.balancing(it)) },
@@ -257,7 +260,14 @@ fun BatchWiseApp() {
                 SetupWizard(rerun, onExit = {
                     if (rerun) nav.popBackStack()
                     else nav.navigate(Destination.Day.route) { popUpTo(Routes.WIZARD) { inclusive = true } }
-                })
+                }, onRestore = { nav.navigate(Routes.backup(setup = true)) })
+            }
+            composable(Routes.BACKUP) { e ->
+                BackupScreen(onBack = { nav.popBackStack() }, onStart = if (e.arg("setup") == null) null else ({
+                    // The household came with the backup, so the rest of setup has nothing left to ask.
+                    c.background.launch { io.github.wellnoted.batchwise.data.FirstRun.record(c.store, io.github.wellnoted.batchwise.data.FirstRunStatus.FINISHED) }
+                    nav.navigate(Destination.Day.route) { popUpTo(Routes.WIZARD) { inclusive = true } }
+                }))
             }
             composable(Routes.SETUP) {
                 SetupScreen(onDone = {

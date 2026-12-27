@@ -1,5 +1,8 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.backup.BackupEntry
+import io.github.wellnoted.batchwise.core.backup.BackupOffer
+import io.github.wellnoted.batchwise.core.backup.RestoreDone
 import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.core.state.SyncBatch
 import io.github.wellnoted.batchwise.core.state.SyncChanges
@@ -41,6 +44,9 @@ interface SyncTransport {
 
     /** Sends [body] as the request body of a PUT to [path] with the given content type, e.g. a recipe photo. */
     fun putBytes(path: String, contentType: String, body: ByteArray): String = throw UnsupportedOperationException("this transport can't upload files")
+
+    /** POSTs [file] to [path] a piece at a time, however large it is. [progress] hears how many of its bytes have gone. */
+    fun postFile(path: String, contentType: String, file: File, progress: (Long) -> Unit = {}): String = throw UnsupportedOperationException("this transport can't upload files")
 }
 
 class SyncHttpException(val code: Int, message: String) : IOException(message)
@@ -79,12 +85,31 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
     override fun post(path: String, body: String) = request("POST", path, body).toString(Charsets.UTF_8)
     override fun getBytes(path: String) = request("GET", path, null, "image/*,*/*", MAX_DOWNLOAD_BYTES)
     override fun putBytes(path: String, contentType: String, body: ByteArray) =
-        exchange("PUT", path, body, "application/json", contentType).toString(Charsets.UTF_8)
+        exchange("PUT", path, Body(body), "application/json", contentType).toString(Charsets.UTF_8)
+    override fun postFile(path: String, contentType: String, file: File, progress: (Long) -> Unit) =
+        exchange("POST", path, Body(file.length()) { out -> file.inputStream().use { it.copyTo(out, progress) } }, "application/json", contentType).toString(Charsets.UTF_8)
+
+    /** What a request sends: its length, and how to write it (again, if the request is tried again). */
+    private class Body(val length: Long, val write: (java.io.OutputStream) -> Unit) {
+        constructor(bytes: ByteArray) : this(bytes.size.toLong(), { it.write(bytes) })
+    }
+
+    private fun java.io.InputStream.copyTo(out: java.io.OutputStream, progress: (Long) -> Unit) {
+        val buf = ByteArray(64 * 1024)
+        var sent = 0L
+        while (true) {
+            val n = read(buf)
+            if (n < 0) return
+            out.write(buf, 0, n)
+            sent += n
+            progress(sent)
+        }
+    }
 
     private fun request(method: String, path: String, body: String?, accept: String = "application/json", maxBytes: Int = Int.MAX_VALUE): ByteArray =
-        exchange(method, path, body?.toByteArray(Charsets.UTF_8), accept, "application/json; charset=utf-8", maxBytes)
+        exchange(method, path, body?.let { Body(it.toByteArray(Charsets.UTF_8)) }, accept, "application/json; charset=utf-8", maxBytes)
 
-    private fun exchange(method: String, path: String, body: ByteArray?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray = try {
+    private fun exchange(method: String, path: String, body: Body?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray = try {
         // A name lookup through a VPN's DNS (Tailscale's) sometimes fails once and works a moment later: try again before giving up.
         var attempt = 0
         while (true) {
@@ -102,7 +127,7 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
         throw IOException("${describeTarget(base)}: ${e.message ?: e::class.simpleName}", e)
     }
 
-    private fun exchangeOnce(method: String, path: String, body: ByteArray?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray {
+    private fun exchangeOnce(method: String, path: String, body: Body?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray {
         val c = URL(base + path).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
@@ -113,8 +138,8 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", contentType)
-                c.setFixedLengthStreamingMode(body.size)
-                c.outputStream.use { it.write(body) }
+                c.setFixedLengthStreamingMode(body.length)
+                c.outputStream.use(body.write)
             }
             val code = c.responseCode
             // A download bigger than the cap is refused before it is read, so one huge photo can't use up the phone's memory.
@@ -192,6 +217,7 @@ class SyncClient(
     fun sync(now: () -> String = { java.time.Instant.now().toString() }, photoBudgetMs: Long = QUICK_DOWNLOAD_BUDGET_MS): SyncReport {
         val report = syncOnce(now)
         refreshHealth(); refreshProposals(); downloadPhotos(photoBudgetMs)
+        if (!store.meta(META_GIVE_BACK).isNullOrBlank()) giveBackPhotos()
         // Photos only this phone has go up, and their pointers with them in the same sync.
         return if (shareLocalPhotos() > 0 && !report.tookSnapshot) {
             val after = syncOnce(now)
@@ -571,7 +597,8 @@ class SyncClient(
     private fun giveBackPhotos() {
         val dir = imagesDir ?: return
         try {
-            PhotoSync.giveBack(dir, PhotoSync.Uploader.over(transport), SHARE_BUDGET_MS)
+            val all = PhotoSync.giveBack(dir, PhotoSync.Uploader.over(transport), SHARE_BUDGET_MS)
+            if (all && !store.meta(META_GIVE_BACK).isNullOrBlank()) store.setMeta(META_GIVE_BACK, "")
         } catch (e: Exception) {
             log.warning("Couldn't send photos back to the server: ${e.message}")
         }
@@ -626,6 +653,20 @@ class SyncClient(
     /** The server's recent changes, newest first (GET /api/audit). */
     fun serverHistory(limit: Int = 50): List<ServerChange> =
         decode(transport.get("/audit?limit=$limit"), ListSerializer(ServerChange.serializer()))
+
+    // ---- Backups (see PhoneBackups) ----
+
+    /** The copies the server keeps of the household, newest first. */
+    fun serverBackups(): List<BackupEntry> = decode(transport.get("/backups"), ListSerializer(BackupEntry.serializer()))
+
+    /** What's in one of them, and what restoring it would do. */
+    fun offerServerBackup(id: String): BackupOffer = decode(transport.get("/backups/$id/preview"), BackupOffer.serializer())
+
+    /** Sends the server a backup file; it answers the same. Nothing changes until [restoreOnServer]. */
+    fun sendBackup(file: File, progress: (Long) -> Unit = {}): BackupOffer = decode(transport.postFile("/backups", "application/zip", file, progress), BackupOffer.serializer())
+
+    /** Restores a backup on the server; the next pull brings it here. */
+    fun restoreOnServer(id: String): RestoreDone = decode(transport.post("/backups/$id/restore", "{}"), RestoreDone.serializer())
 
     /** Undoes a change on the server; the next pull brings the undo here. */
     fun undoOnServer(auditId: String) {
@@ -699,6 +740,8 @@ class SyncClient(
         /** The ids of the server's first event and of the one at [META_LAST_SEQ], to notice when its history changed. */
         private const val META_FIRST_EVENT = "sync_first_event"
         private const val META_LAST_EVENT = "sync_last_event"
+        /** Set when photos were restored from a backup without a server, so the next one this phone syncs with is offered them. */
+        const val META_GIVE_BACK = "sync_give_back_photos"
         private const val META_HELD_SINCE = "sync_held_since"
         private val HELD_SINCE = kotlinx.serialization.builtins.MapSerializer(Long.serializer(), Long.serializer())
         private val ONE_AT_A_TIME = Any()
@@ -770,10 +813,10 @@ class SyncClient(
         fun deviceId(store: Store): String = store.meta(META_DEVICE) ?: ("phone-" + UUID.randomUUID().toString().take(8)).also { store.setMeta(META_DEVICE, it) }
 
         /** A client for the configured server, or null when sync isn't set up. */
-        fun configured(store: Store): SyncClient? {
+        fun configured(store: Store, readTimeoutMs: Int = 120_000): SyncClient? {
             val url = store.meta(META_URL)?.takeIf { it.isNotBlank() } ?: return null
             val token = store.meta(META_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
-            return SyncClient(store, HttpTransport(url, token), deviceId(store))
+            return SyncClient(store, HttpTransport(url, token, readTimeoutMs), deviceId(store))
         }
     }
 }

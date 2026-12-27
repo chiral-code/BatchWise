@@ -63,7 +63,7 @@ import kotlinx.coroutines.withContext
  * it leaves what setup recorded alone and goes back to Settings at the end.
  */
 @Composable
-fun SetupWizard(rerun: Boolean, onExit: () -> Unit) {
+fun SetupWizard(rerun: Boolean, onExit: () -> Unit, onRestore: () -> Unit) {
     val c = appContainer()
     val scope = rememberCoroutineScope()
     var stepIndex by rememberSaveable { mutableStateOf(0) }
@@ -97,7 +97,7 @@ fun SetupWizard(rerun: Boolean, onExit: () -> Unit) {
         ) {
             val next = { go(flow.next()) }
             when (flow.step) {
-                WizardStep.WELCOME -> WelcomeStep()
+                WizardStep.WELCOME -> WelcomeStep(onRestore.takeIf { !rerun })
                 WizardStep.SERVER -> ServerStep(next)
                 WizardStep.PEOPLE -> PeopleStep()
                 WizardStep.CALORIES -> CaloriesStep(next)
@@ -149,7 +149,7 @@ private fun Heading(title: String, body: String) {
 }
 
 @Composable
-private fun WelcomeStep() {
+private fun WelcomeStep(onRestore: (() -> Unit)?) {
     Heading(
         "Welcome to BatchWise",
         "Plan meals for your household, cook in batches, and keep track of what's at home. Portions are sized to each person's own calories.",
@@ -159,6 +159,10 @@ private fun WelcomeStep() {
             "Every one can be skipped, and all of it stays in Settings.",
         style = MaterialTheme.typography.bodyMedium,
     )
+    if (onRestore != null) {
+        Text("Used BatchWise before? A backup file brings everything back.", style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = onRestore, Modifier.fillMaxWidth()) { Text("Restore a backup") }
+    }
 }
 
 @Composable

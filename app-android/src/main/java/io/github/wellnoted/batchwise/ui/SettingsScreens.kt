@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Scale
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Straighten
@@ -129,6 +130,8 @@ class SettingsNav(
     val proposals: () -> Unit,
     val sync: () -> Unit,
     val history: () -> Unit,
+    /** Saving everything to a file, and restoring one. */
+    val backup: () -> Unit,
     val appearance: () -> Unit,
     val accessibility: () -> Unit,
     val balancing: (String) -> Unit,
@@ -150,7 +153,7 @@ private fun Household.avatar(avatars: Map<String, String>, p: Person) = avatars[
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsPage(title: String, onBack: () -> Unit, content: LazyListScope.() -> Unit) {
+internal fun SettingsPage(title: String, onBack: () -> Unit, content: LazyListScope.() -> Unit) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -176,7 +179,7 @@ private fun SettingsPage(title: String, onBack: () -> Unit, content: LazyListSco
  * so they sit on it like the rest.
  */
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     val cs = MaterialTheme.colorScheme
     Card(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -258,6 +261,8 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
         item { ProfileCard(h, person, avatars) { if (person != null) go.preferences(person.id) else choosingMe = true } }
         item {
             SettingsGroup {
+                SettingRow(Icons.Filled.SettingsBackupRestore, Tint.Blue, "Back up and restore", "Everything in one file, to keep safe or move to another phone", go.backup)
+                GroupDivider()
                 SettingRow(Icons.Filled.Summarize, Tint.Amber, "Export my meals", "What was eaten, as a file for a doctor or a dietitian") { exportingMeals = true }
                 GroupDivider()
                 SettingRow(Icons.Filled.Summarize, Tint.Green, "Export to a spreadsheet", "Meals and ingredients for the days you pick, as files for Excel, Numbers or Sheets") { exportingSheets = true }

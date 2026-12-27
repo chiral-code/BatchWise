@@ -254,11 +254,10 @@ object PhotoSync {
             if (pointer != null && applied[r.id] != pointer) continue
             val file = File(path)
             if (!file.isFile) continue
-            val key = "${file.path}|${file.length()}|${file.lastModified()}"
-            val cached = store.meta(HASH_PREFIX + r.id)?.takeIf { it.startsWith("$key|") }?.removePrefix("$key|")
+            val cached = remembered(store, r.id, file)
             // Only reading a file takes time worth budgeting; a remembered hash is free.
             if (cached == null && outOfTime()) { unexamined++; continue }
-            val verdict = cached ?: judge(file).also { store.setMeta(HASH_PREFIX + r.id, "$key|$it") }
+            val verdict = cached ?: judge(file).also { remember(store, r.id, file, it) }
             when {
                 verdict.startsWith("bad:") -> skipped++
                 verdict.substringBefore(':') == pointer -> Unit
@@ -290,7 +289,7 @@ object PhotoSync {
                 } catch (e: SyncHttpException) {
                     if (e.code in setOf(400, 413, 415, 422)) {
                         // The server will not take this one as it is: remember that and move on.
-                        store.setMeta(HASH_PREFIX + l.id, "${l.file.path}|${l.file.length()}|${l.file.lastModified()}|bad:${e.code}")
+                        remember(store, l.id, l.file, "bad:${e.code}")
                         skipped++
                         rejected++
                         continue
@@ -337,16 +336,59 @@ object PhotoSync {
         }
     }
 
-    /** Sends the server the downloaded photos it no longer has, so what still points at them works. Stops after [budgetMs]. */
-    fun giveBack(imagesDir: File, uploader: Uploader, budgetMs: Long) {
+    /** Sends the server the downloaded photos it no longer has, so what still points at them works. Stops after [budgetMs], and then returns false. */
+    fun giveBack(imagesDir: File, uploader: Uploader, budgetMs: Long): Boolean {
         val start = System.currentTimeMillis()
         val files = imagesDir.listFiles { f -> f.isFile && isServerFile(f.path) && !f.name.endsWith(".part") }.orEmpty()
             .associateBy { it.name.removePrefix("server-").substringBefore('.') }
         for (shas in files.keys.chunked(MISSING_CHUNK)) for (sha in uploader.missing(shas)) {
-            if (System.currentTimeMillis() - start > budgetMs) return
+            if (System.currentTimeMillis() - start > budgetMs) return false
             val file = files[sha] ?: continue
             val verdict = judge(file)
             if (verdict.substringBefore(':') == sha) uploader.upload(sha, verdict.substringAfter(':'), file.readBytes())
+        }
+        return true
+    }
+
+    /** What [judge] said of this recipe's [file], if it hasn't changed since. */
+    private fun remembered(store: Store, recipeId: String, file: File): String? =
+        "${file.path}|${file.length()}|${file.lastModified()}|".let { key -> store.meta(HASH_PREFIX + recipeId)?.takeIf { it.startsWith(key) }?.removePrefix(key) }
+
+    private fun remember(store: Store, recipeId: String, file: File, verdict: String) =
+        store.setMeta(HASH_PREFIX + recipeId, "${file.path}|${file.length()}|${file.lastModified()}|$verdict")
+
+    /** Every photo on this phone: what each recipe shows, by recipe id, and all the files, by SHA-256. */
+    class OnPhone(val recipes: Map<String, String>, val files: Map<String, File>)
+
+    fun onPhone(store: Store, imagesDir: File): OnPhone = store.batched {
+        val files = hashMapOf<String, File>()
+        imagesDir.listFiles { f -> f.isFile && isServerFile(f.path) && !f.name.endsWith(".part") }?.forEach { files[it.name.removePrefix("server-").substringBefore('.')] = it }
+        val recipes = linkedMapOf<String, String>()
+        for (r in store.summaries()) {
+            val file = r.imagePath?.let(::File)?.takeIf { it.isFile } ?: continue
+            val sha = if (isServerFile(file.path)) file.name.removePrefix("server-").substringBefore('.') else {
+                val verdict = remembered(store, r.id, file) ?: judge(file).also { remember(store, r.id, file, it) }
+                // One the server wouldn't take is still this recipe's photo.
+                if (verdict.startsWith("bad:")) runCatching { sha256(file.readBytes()) }.getOrNull() ?: continue else verdict.substringBefore(':')
+            }
+            recipes[r.id] = sha
+            files.putIfAbsent(sha, file)
+        }
+        OnPhone(recipes, files)
+    }
+
+    /** Saves a photo as [prefix]`<sha256>.<ext>`, or returns null when [bytes] aren't that photo or can't be saved. */
+    fun save(imagesDir: File, prefix: String, sha256: String, bytes: ByteArray): File? {
+        val ext = extensionOf(bytes)?.takeIf { sha256(bytes) == sha256 } ?: return null
+        imagesDir.mkdirs()
+        val file = File(imagesDir, "$prefix$sha256.$ext")
+        val tmp = File(imagesDir, "${file.name}.part")
+        return try {
+            tmp.writeBytes(bytes)
+            file.takeIf { tmp.renameTo(it) }
+        } catch (e: IOException) {
+            tmp.delete()
+            null
         }
     }
 
