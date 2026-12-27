@@ -46,6 +46,11 @@ data class Config(
      * tailnet-only port 8443. Unset, the request's own host is used if it's in [allowedHosts].
      */
     val oauthBaseUrl: String? = null,
+    /**
+     * Where the server keeps its daily backups, best on another disk. Photos are then copied there too.
+     * Unset, they go in `backups/` in the data directory, without photos of their own.
+     */
+    val backupDir: Path? = null,
 ) {
     val dnsRebindingProtection: Boolean get() = "*" !in allowedHosts
 
@@ -81,6 +86,7 @@ data class Config(
             barcodeLookups = env["BATCHWISE_BARCODE_LOOKUPS"]?.trim()?.lowercase() !in setOf("false", "off", "0", "no"),
             mcpTools = env["BATCHWISE_MCP_TOOLS"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet().takeIf { it.isNotEmpty() },
             oauthBaseUrl = parseOAuthBaseUrl(env["BATCHWISE_OAUTH_BASE_URL"]),
+            backupDir = env["BATCHWISE_BACKUP_DIR"]?.trim()?.takeIf { it.isNotEmpty() }?.let { Paths.get(it) },
         )
 
         /** `BATCHWISE_OAUTH_BASE_URL`: an origin only (scheme, host, optional port), since `/mcp` and the OAuth paths hang off it. */

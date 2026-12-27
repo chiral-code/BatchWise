@@ -410,6 +410,9 @@ class BatchWiseService(
 
     private fun now() = clock.instant().toString()
 
+    /** The time a change made now is recorded at. */
+    fun nowInstant(): String = now()
+
     /**
      * The household's time zone: the one it set, else the server's own zone, else UTC. Every "today" and "now"
      * that stamps or compares a household date goes through here, never the JVM default or UTC directly.

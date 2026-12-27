@@ -63,7 +63,9 @@ import io.github.wellnoted.batchwise.core.importing.web.WebImportResult
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.server.BackupException
 import io.github.wellnoted.batchwise.server.BatchWiseService
+import io.github.wellnoted.batchwise.server.ServerBackups
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ServerVersion
 import io.github.wellnoted.batchwise.server.ConflictException
@@ -349,6 +351,7 @@ fun Application.batchWiseModule(
     config: Config,
     fetcher: PageFetcher,
     assistant: AssistantService? = defaultAssistant(config),
+    backups: ServerBackups = defaultBackups(service, config),
 ) {
     val auth = TokenAuth(service, config, assistant)
     val devices = Devices(service.store)
@@ -362,6 +365,7 @@ fun Application.batchWiseModule(
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
         exception<IllegalArgumentException> { call, e -> call.respondJson(HttpStatusCode.BadRequest, ErrorBody(e.message ?: "bad request")) }
         exception<ImageRejected> { call, e -> call.respondJson(HttpStatusCode.fromValue(e.status), ErrorBody(e.message ?: "image refused")) }
+        exception<BackupException> { call, e -> call.respondJson(HttpStatusCode.fromValue(e.status), ErrorBody(e.message ?: "backup refused")) }
         exception<FetchRefusedException> { call, e -> call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody(e.message ?: "fetch refused")) }
     }
 
@@ -1050,8 +1054,15 @@ fun Application.batchWiseModule(
     OAuthRoutes.install(this, OAuthService(service.store), config)
     WebRoutes.install(this, service, config, BrowserSignIn(service.store))
     CalendarRoutes.install(this, service, config)
+    BackupRoutes.install(this, service, backups)
     BatchWiseMcp.install(this, service, fetcher, config, images)
 }
+
+/** The household's backups, in the data directory unless `BATCHWISE_BACKUP_DIR` says elsewhere. */
+fun defaultBackups(service: BatchWiseService, config: Config) = ServerBackups(
+    service, ImageStore(config.dataDir.resolve("images"), config.maxImageBytes),
+    config.backupDir ?: config.dataDir.resolve("backups"), ownDisk = config.backupDir != null,
+)
 
 private const val IMAGE_CACHE = "private, max-age=31536000, immutable"
 

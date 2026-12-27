@@ -12,6 +12,8 @@ services:
       BATCHWISE_ALLOWED_HOSTS: "nas.your-tailnet.ts.net"
       # How phones reach the server; goes into pairing QR codes (`batchwise-server pair`).
       BATCHWISE_PUBLIC_URL: "https://nas.your-tailnet.ts.net"
+      # Where the daily backups go. Best on another disk: mount one above, e.g. "/mnt/other-disk/batchwise:/backups".
+      # BATCHWISE_BACKUP_DIR: "/backups"
       # Optional Walmart.io product search (see docs/SERVER.md):
       # BATCHWISE_WALMART_CONSUMER_ID: ""
       # BATCHWISE_WALMART_KEY_VERSION: "1"
