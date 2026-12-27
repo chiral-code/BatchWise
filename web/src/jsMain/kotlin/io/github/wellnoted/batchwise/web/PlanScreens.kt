@@ -2,11 +2,9 @@ package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDates
@@ -56,9 +54,9 @@ private sealed interface PlanDialog {
  */
 @Composable
 fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, dayFirst: Boolean, water: WaterModel? = null) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var dialog by remember { mutableStateOf<PlanDialog?>(null) }
-    LaunchedEffect(Unit) { if (model.week == null) model.load() }
+    LoadEffect(Unit) { if (model.week == null) model.load() }
 
     // Arrow keys move between days, unless a field or dialog has the keyboard.
     DisposableEffect(Unit) {
@@ -127,7 +125,7 @@ private fun occasions(week: PlanDaysView): List<OccasionView> {
 
 @Composable
 private fun WeekStrip(model: PlanModel, week: PlanDaysView) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     Div(attrs = { classes("week-strip") }) {
         week.days.forEach { d ->
             Button(attrs = {
@@ -145,7 +143,7 @@ private fun WeekStrip(model: PlanModel, week: PlanDaysView) {
 
 @Composable
 private fun WeekGrid(model: PlanModel, household: Household, week: PlanDaysView, onAdd: (String, String) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val names = household.members().associate { it.id to it.name }
     var dragging by remember { mutableStateOf<String?>(null) }
     val occs = occasions(week)
@@ -201,7 +199,7 @@ private fun WeekGrid(model: PlanModel, household: Household, week: PlanDaysView,
 
 @Composable
 private fun DayPanel(model: PlanModel, household: Household, day: PlanDayView, onAdd: (String) -> Unit, onMove: (MealView) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val names = household.members().associate { it.id to it.name }
     H2 { Text(Week.label(day.date) + if (day.date == model.today) " · Today" else "") }
 
@@ -243,7 +241,7 @@ private fun DayPanel(model: PlanModel, household: Household, day: PlanDayView, o
 
 @Composable
 private fun MealCard(model: PlanModel, m: MealView, names: Map<String, String>, onMove: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var confirmRemove by remember(m.entryId) { mutableStateOf(false) }
     Div(attrs = { classes("card", "meal-card", m.kind) }) {
         Div(attrs = { classes("row") }) {
@@ -315,7 +313,7 @@ private fun shareText(share: Double): String = when {
 /** "Had more or less": the phone's portion choices, as a compact menu. */
 @Composable
 private fun PortionMenu(model: PlanModel, entryId: String, personId: String, p: PortionView?) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     Select(attrs = {
         classes("compact")
         attr("aria-label", "Portion")
@@ -380,7 +378,7 @@ internal fun PeopleChips(household: Household, chosen: List<String>, onChange: (
 
 @Composable
 private fun AddMealDialog(model: PlanModel, household: Household, date: String, occasion: String, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var people by remember { mutableStateOf(defaultPeople(model, household, date, occasion)) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<DishSummary>>(emptyList()) }
@@ -390,8 +388,8 @@ private fun AddMealDialog(model: PlanModel, household: Household, date: String, 
     val label = model.week?.days?.flatMap { d -> d.people.flatMap { it.occasions } }?.firstOrNull { it.id == occasion }?.label ?: occasion
 
     // Search as you type, after a short pause.
-    LaunchedEffect(query) {
-        if (query.isBlank()) { results = emptyList(); return@LaunchedEffect }
+    LoadEffect(query) {
+        if (query.isBlank()) { results = emptyList(); return@LoadEffect }
         delay(250)
         results = model.search(query)
     }
@@ -449,7 +447,7 @@ private fun AddMealDialog(model: PlanModel, household: Household, date: String, 
 
 @Composable
 private fun MoveMealDialog(model: PlanModel, household: Household, meal: MealView, from: String, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var date by remember { mutableStateOf(from) }
     var occasion by remember { mutableStateOf(meal.occasionId) }
     val occs = model.week?.let { occasions(it) }.orEmpty()
@@ -477,7 +475,7 @@ private fun MoveMealDialog(model: PlanModel, household: Household, meal: MealVie
 
 @Composable
 private fun CreatePlanDialog(model: PlanModel, household: Household, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val week = model.week ?: return
     val occs = occasions(week)
     val days = Week.days(model.monday).filter { it >= week.today }.ifEmpty { Week.days(model.monday) }
@@ -562,14 +560,14 @@ private fun CreatePlanDialog(model: PlanModel, household: Household, onClose: ()
 /** Download the plan as `.ics`, or make a feed link a calendar app keeps refreshing. */
 @Composable
 private fun CalendarDialog(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var weeks by remember { mutableStateOf(1) }
     var person by remember { mutableStateOf(me.personId) }
     var feedName by remember { mutableStateOf("") }
     var feedPerson by remember { mutableStateOf(me.personId) }
     var copied by remember { mutableStateOf(false) }
     val names = household.members().associate { it.id to it.name }
-    LaunchedEffect(Unit) { calendar.load() }
+    LoadEffect(Unit) { calendar.load() }
 
     Dialog("Calendar", onClose) {
         H3 { Text("Download") }

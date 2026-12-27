@@ -30,6 +30,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import io.github.wellnoted.batchwise.core.household.InventoryItem
+import io.github.wellnoted.batchwise.core.household.StorageLocation
+import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.server.web.ShoppingListView
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -67,7 +71,7 @@ class WebShoppingTest {
             val after = client.get("/api/shopping-list?from=$today&to=$today") { bearerAuth(device) }.bodyAsText()
             assertTrue("Black beans" !in after.substringBefore("onHand"), after)
 
-            // Checked lines are put away by name and food, without a count.
+            // Something can also be put away by name and food alone, without an amount.
             val putAway = client.post("/api/inventory/purchases") { bearerAuth(device); setBody("""{"items":[{"name":"Black beans","foodId":"beans"}]}""") }
             assertEquals(HttpStatusCode.OK, putAway.status, putAway.bodyAsText())
             assertTrue(store.snapshot.data.inventory.any { it.foodId == "beans" })
@@ -93,5 +97,42 @@ class WebShoppingTest {
         assertEquals(2, service.shoppingList(day(-2), day(1)).notes.size)
         assertEquals(0, sources(2, 5), "it's on the list its cook day is on")
         assertEquals(1, sources(-3, -1), "dates all past keep their meals")
+    }
+
+    @Test
+    fun meatBoughtForABatchCoversAllItsDays() = runBlocking<Unit> {
+        val service = BatchWiseService(FileStore(Files.createTempDirectory("bw-batch-meat")))
+        val admin = Principal.admin("setup", "setup")
+        val today = service.today()
+        fun day(n: Int) = IsoDates.plusDays(today, n)
+        service.submit(admin, "seed", listOf(
+            Change.UpsertFood(Food("chicken", "Chicken breast, raw", Nutrients(kcal = 120.0, proteinG = 22.5, fatG = 2.6), storeSection = "Meat")),
+            Change.UpsertRecipe(Recipe("bake", "Test chicken bake", 4.0, listOf(RecipeIngredient("Chicken breast", "chicken", 800.0, MeasureUnit.G, role = Role.PROTEIN)))),
+            Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
+            Change.UpsertInventoryItem(InventoryItem("c", "Chicken breast", foodId = "chicken", quantity = Quantity(20.0, MeasureUnit.KG), location = StorageLocation.FRIDGE, added = today)),
+        ))
+        service.swapPlanChunk(admin, (1..4).map(::day), "dinner", listOf("thomas"), "bake")
+        assertEquals(emptyList(), service.shoppingList(day(1), day(4)).list.items.map { it.name }, "it keeps until the batch is cooked tomorrow")
+    }
+
+    @Test
+    fun eachLineSaysHowMuchToPutAway() = runBlocking<Unit> {
+        val service = BatchWiseService(FileStore(Files.createTempDirectory("bw-put-away")))
+        val admin = Principal.admin("setup", "setup")
+        val today = service.today()
+        service.submit(admin, "seed", listOf(
+            Change.UpsertFood(Food("rice", "White rice", Nutrients(kcal = 360.0, proteinG = 7.0, carbsTotalG = 80.0), storeSection = "Grains")),
+            Change.UpsertRecipe(Recipe("pilaf", "Test pilaf", 1.0, listOf(RecipeIngredient("White rice", "rice", 100.0, MeasureUnit.G, role = Role.CARB), RecipeIngredient("Salt")))),
+            Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
+            Change.UpsertPlanEntry(PlanEntry("d1", today, "dinner", MealSource.FromRecipe("pilaf"), listOf(Attendee("thomas")))),
+        ))
+        val list = service.shoppingList(today, today)
+        val lines = ShoppingListView.of(list) { service.bought(it) }.stores.values.flatMap { it.values.flatten() }
+        val rice = lines.single { it.foodId == "rice" }
+        assertEquals(MeasureUnit.G, rice.purchase!!.quantity!!.unit)
+        assertEquals(rice.neededGrams!!, rice.purchase!!.quantity!!.amount, 1.0)
+        assertEquals(null, lines.single { it.name == "Salt" }.purchase, "a pantry check isn't bought")
+        service.addPurchases(admin, listOf(rice.purchase!!))
+        assertTrue(service.shoppingList(today, today).list.items.none { it.foodId == "rice" }, "what was bought covers the meal")
     }
 }

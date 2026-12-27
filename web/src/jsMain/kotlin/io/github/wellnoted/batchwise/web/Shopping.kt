@@ -29,6 +29,8 @@ data class ListLine(
     val extraIds: List<String> = emptyList(),
     val atHome: List<String> = emptyList(),
     val foodId: String? = null,
+    /** What to record when it's put away. Null for a pantry check or something kept at home, which aren't. */
+    val purchase: Purchase? = null,
 )
 
 @Serializable
@@ -138,8 +140,7 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
 
     private suspend fun act(done: String, block: suspend () -> Unit): Boolean {
         busy = true
-        val ok = guard(block)
-        busy = false
+        val ok = try { guard(block) } finally { busy = false }
         if (ok) {
             note = done
             guard { list = api.shoppingList(from, to, trip()) }
@@ -160,12 +161,12 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
         api.tool("route_food", buildJsonObject { put("food_id", line.foodId!!); storeId?.let { put("store_id", it) } })
     }
 
-    /** The checked lines go into the kitchen in one change, then off the list's check-offs. */
+    /** The checked lines go into the kitchen in one change, in the amounts bought, then off the list's check-offs. */
     suspend fun putAwayChecked(): Boolean {
-        val chosen = lines.map { it.third }.filter { it.key in checked }
+        val chosen = lines.map { it.third }.filter { it.key in checked }.mapNotNull { it.purchase }
         if (chosen.isEmpty()) return false
         val ok = act("Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}") {
-            api.purchases(chosen.map { Purchase(it.name, foodId = it.foodId) })
+            api.purchases(chosen)
         }
         if (ok) clearChecks()
         return ok

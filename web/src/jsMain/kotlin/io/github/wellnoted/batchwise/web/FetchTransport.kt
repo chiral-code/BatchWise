@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.web
 
 import kotlinx.browser.window
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.await
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -22,7 +23,7 @@ private suspend fun uploadPhoto(path: String, file: org.w3c.files.File) {
     val h = Headers()
     h.append("Content-Type", file.type.ifEmpty { "image/jpeg" })
     h.append(BatchWiseApi.CSRF_HEADER, "1")
-    val response = window.fetch(path, RequestInit(method = "POST", headers = h, body = file, credentials = RequestCredentials.SAME_ORIGIN)).await()
+    val response = reach { window.fetch(path, RequestInit(method = "POST", headers = h, body = file, credentials = RequestCredentials.SAME_ORIGIN)).await() }
     if (!response.ok) {
         val text = response.text().await()
         val message = runCatching { WebJson.parseToJsonElement(text).jsonObject["error"]!!.jsonPrimitive.content }
@@ -31,13 +32,26 @@ private suspend fun uploadPhoto(path: String, file: org.w3c.files.File) {
     }
 }
 
+/** Runs a request; no connection, or one dropped halfway, is an [ApiException] like any other refusal, which the screens show. */
+internal suspend fun <T> reach(request: suspend () -> T): T = try {
+    request()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: ApiException) {
+    throw e
+} catch (_: Throwable) {
+    throw ApiException(0, "Can't reach the BatchWise server. Check the connection and try again.")
+}
+
 /** Same-origin `fetch`, so the session cookie goes along and nothing goes anywhere else. */
 class FetchTransport : Transport {
     override suspend fun send(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult {
         val h = Headers()
         headers.forEach { (k, v) -> h.append(k, v) }
         val init = RequestInit(method = method, headers = h, body = body, credentials = RequestCredentials.SAME_ORIGIN)
-        val response = window.fetch(path, init).await()
-        return HttpResult(response.status.toInt(), response.text().await())
+        return reach {
+            val response = window.fetch(path, init).await()
+            HttpResult(response.status.toInt(), response.text().await())
+        }
     }
 }

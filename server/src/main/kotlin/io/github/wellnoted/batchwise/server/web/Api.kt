@@ -16,6 +16,7 @@ import io.github.wellnoted.batchwise.server.DecisionAnswer
 import io.github.wellnoted.batchwise.server.addPurchases
 import io.github.wellnoted.batchwise.server.adjustInventory
 import io.github.wellnoted.batchwise.server.answerDecisions
+import io.github.wellnoted.batchwise.server.bought
 import io.github.wellnoted.batchwise.server.cook
 import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.InboxNotice
@@ -855,7 +856,7 @@ fun Application.batchWiseModule(
                 val q = call.request.queryParameters
                 val from = q["from"] ?: service.today()
                 val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false", service.scope(q["trip"]))
-                call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result))
+                call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result) { service.bought(it) })
             }
             // Meals and ingredients as CSV for a spreadsheet: /export/meals.csv, /export/ingredients.csv or /export/totals.csv, for
             // from..to (default today) as the household at home or, with trip=<trip id>, one trip's party. units=us|metric.

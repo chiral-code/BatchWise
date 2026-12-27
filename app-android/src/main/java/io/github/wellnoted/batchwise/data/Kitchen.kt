@@ -273,29 +273,12 @@ object Kitchen {
         return listOf(Change.UpsertStoreCategory(def, other.takeIf { it >= 0 }), setCategory(itemId, def.id))
     }
 
-    /** Kinds of food used a whole one at a time: these stay counted even when the pack says its weight. */
-    val COUNTED = setOf(
-        ShelfCategory.CANNED, ShelfCategory.EGGS, ShelfCategory.BREAD, ShelfCategory.YOGURT, ShelfCategory.TOFU,
-        ShelfCategory.CURED_MEAT, ShelfCategory.COOKED, ShelfCategory.LEFTOVERS,
-    )
+    /** Kinds of food used a whole one at a time: see [Purchases.COUNTED]. */
+    val COUNTED get() = Purchases.COUNTED
 
-    /**
-     * A purchase of packs with a weight or volume on them, as that weight:
-     * a 24 oz bag of rice goes in as 24 oz, so using 12 oz leaves 12 oz.
-     * Things used whole ([COUNTED]) and cans stay counted. The pack size is
-     * kept, so the item can be switched back to counting packs.
-     */
-    fun byWeight(p: Purchase, catalog: FoodCatalog, matches: Map<String, String> = emptyMap(), food: io.github.wellnoted.batchwise.core.food.Food? = null): Purchase {
-        val size = p.unitSize ?: return p
-        if (size.unit.dimension == Dimension.COUNT || size.amount <= 0) return p
-        val q = p.quantity ?: Quantity(1.0, MeasureUnit.ITEM)
-        if (q.unit.dimension != Dimension.COUNT || q.unit == MeasureUnit.CAN) return p
-        val foodId = p.foodId ?: matches[IngredientMatcher.normalizeName(p.name)]?.takeIf { it != IngredientMatcher.NOT_FOOD }
-        val f = food ?: foodId?.let(catalog::food)
-        val category = ShelfLife.categoryFor(InventoryItem("", p.name, foodId, quantity = q, unitSize = size), f)
-        if (category in COUNTED) return p
-        return p.copy(quantity = Quantity(InventoryItem.roundAmount(q.amount * size.amount), size.unit))
-    }
+    /** See [Purchases.byWeight]. */
+    fun byWeight(p: Purchase, catalog: FoodCatalog, matches: Map<String, String> = emptyMap(), food: io.github.wellnoted.batchwise.core.food.Food? = null): Purchase =
+        Purchases.byWeight(p, catalog, matches, food)
 
     /** Whether [item] can switch between counting packs and tracking weight: it knows its pack size. */
     fun canSwitch(item: InventoryItem): Boolean {

@@ -1,11 +1,9 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.inventory.Purchase
@@ -34,11 +32,11 @@ import org.w3c.dom.HTMLInputElement
 /** Kitchen: storage areas beside their items, and what's soon, cookable or being made. */
 @Composable
 fun KitchenScreen(model: KitchenModel, router: Router) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var puttingAway by remember { mutableStateOf(false) }
     var addingArea by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { model.load() }
-    LaunchedEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
+    LoadEffect(Unit) { model.load() }
+    LoadEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
 
     Div(attrs = { classes("page-head") }) {
         H1(attrs = { classes("grow") }) { Text("Kitchen") }
@@ -103,7 +101,7 @@ private fun AreaList(model: KitchenModel) {
 
 @Composable
 private fun ItemRow(model: KitchenModel, item: KitchenItem) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var confirmRemove by remember(item.id) { mutableStateOf(false) }
     Li(attrs = { classes("item"); if (item.level == StockLevel.OUT) classes("out") }) {
         if (item.photoUrl != null) {
@@ -201,7 +199,7 @@ private fun CookableList(model: KitchenModel, router: Router) {
 
 @Composable
 private fun BatchList(model: KitchenModel) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val list = model.processes ?: run { P(attrs = { classes("muted") }) { Text("Loading…") }; return }
     if (list.isEmpty()) { P(attrs = { classes("muted") }) { Text("Nothing's being made right now. Start ferments and other batches on the phone for now.") }; return }
     Div(attrs = { classes("grid") }) {
@@ -229,7 +227,7 @@ private data class ShopLine(val name: String = "", val count: String = "1", val 
 
 @Composable
 private fun PutAwayDialog(model: KitchenModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var lines by remember { mutableStateOf(listOf(ShopLine(), ShopLine(), ShopLine())) }
     var code by remember { mutableStateOf("") }
     var codeNote by remember { mutableStateOf<String?>(null) }
@@ -296,7 +294,7 @@ private fun PutAwayDialog(model: KitchenModel, onClose: () -> Unit) {
 
 @Composable
 private fun AddAreaDialog(model: KitchenModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf("freezer") }
     Dialog("Add a storage area", onClose) {

@@ -1,5 +1,8 @@
 package io.github.wellnoted.batchwise.web
 
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -144,5 +147,40 @@ class RecipeModelsTest {
         assertEquals(listOf("web-a", "web-b"), importFromUrl(BatchWiseApi(tools), " https://example.com/chili "))
         assertEquals(2, tools.bodies.count { it.first == "match_ingredients" })
         assertTrue("\"https://example.com/chili\"" in tools.bodies.first().second)
+    }
+
+    private val bread = Recipe("bread", "Bread", 1.0 / 3, listOf(
+        RecipeIngredient("Yeast", "yeast", 0.25, MeasureUnit.TSP), RecipeIngredient("Sugar", "sugar", 1.0 / 3, MeasureUnit.CUP),
+        RecipeIngredient("Flour", "flour", 453.6, MeasureUnit.G), RecipeIngredient("Salt"),
+    ))
+
+    private fun edit(lines: List<EditLine>, servings: String = EditRecipe.text(bread.servings)) = EditRecipe.build(bread, "Bread 2", "", servings, lines, "")
+
+    @Test
+    fun savingAnEditLeavesTheOtherAmountsExactlyAsTheyWere() {
+        val lines = bread.ingredients.map(::EditLine)
+        assertEquals(listOf("0.25", "0.333", "453.6", ""), lines.map { it.quantity })
+        assertEquals(bread.copy(title = "Bread 2"), edit(lines))
+        val changed = edit(lines.mapIndexed { i, l -> if (i == 2) l.copy(quantity = "500", name = "Bread flour") else l }, servings = "2")
+        assertEquals(listOf(0.25, 1.0 / 3, 500.0, null), changed.ingredients.map { it.quantity })
+        assertEquals(2.0, changed.servings)
+        assertNull(changed.ingredients[2].foodId, "a new name is matched again")
+        assertEquals(1.0 / 3, edit(lines.map { it.copy(name = it.name + " x") }).ingredients[1].quantity)
+    }
+
+    @Test
+    fun amountsCanBeTypedAsFractions() {
+        assertEquals(listOf<Double?>(1.5, 0.5, 1.5, 1.5, 5.5, 0.25, 2.0), listOf("1.5", "1/2", "1 1/2", "1½", "11/2", ".25", " 2 ").map(EditRecipe::amount))
+        assertEquals(listOf(null, null, null, null), listOf("", "a cup", "1/0", "1 2").map(EditRecipe::amount))
+    }
+
+    @Test
+    fun aDroppedConnectionIsShownLikeAnyOtherRefusal() = runTest {
+        val offline = object : Transport {
+            override suspend fun send(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult = reach { throw RuntimeException("Failed to fetch") }
+        }
+        val kitchen = KitchenModel(BatchWiseApi(offline))
+        kitchen.load()
+        assertTrue(kitchen.error!!.startsWith("Can't reach the BatchWise server"), kitchen.error)
     }
 }

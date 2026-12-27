@@ -204,7 +204,15 @@ class LiveUpdates(private val api: BatchWiseApi, var lastSeq: Long, private var 
             if (head.lastSeq != lastSeq || head.pendingProposals != pending) {
                 lastSeq = head.lastSeq
                 pending = head.pendingProposals
-                onChange(head)
+                // A reload that goes wrong is that screen's to show. The next change is still looked for.
+                try {
+                    onChange(head)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e is ApiException && e.status == 401) throw e
+                    Failures.report(e)
+                }
             }
         }
     }

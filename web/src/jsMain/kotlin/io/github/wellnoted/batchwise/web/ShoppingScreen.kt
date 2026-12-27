@@ -1,11 +1,9 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import kotlinx.coroutines.delay
@@ -32,15 +30,15 @@ import org.jetbrains.compose.web.dom.Ul
 /** Shopping: the list for the days chosen, each store a column of sections. */
 @Composable
 fun ShoppingScreen(model: ShoppingModel, household: Household) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var adding by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var cart by remember { mutableStateOf<CartOutcome?>(null) }
     var asText by remember { mutableStateOf(false) }
     val storeNames = household.stores.associate { it.id to it.name }
     val providers = household.stores.mapNotNull { it.cartProviderId }.toSet()
-    LaunchedEffect(Unit) { model.load() }
-    LaunchedEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
+    LoadEffect(Unit) { model.load() }
+    LoadEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
 
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
@@ -114,7 +112,7 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
 
 @Composable
 private fun ShopLine(model: ShoppingModel, l: ListLine, store: String, household: Household) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val done = l.key in model.checked
     Li(attrs = { classes("shop-line"); if (done) classes("done") }) {
         Label(attrs = { classes("eat", "grow") }) {
@@ -149,7 +147,7 @@ private fun ShopLine(model: ShoppingModel, l: ListLine, store: String, household
 
 @Composable
 private fun AddExtraDialog(model: ShoppingModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     Dialog("Add to the list", onClose) {
@@ -169,7 +167,7 @@ private fun AddExtraDialog(model: ShoppingModel, onClose: () -> Unit) {
 
 @Composable
 private fun DatesDialog(model: ShoppingModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var from by remember { mutableStateOf(model.from) }
     var to by remember { mutableStateOf(model.to) }
     Dialog("Shopping for", onClose) {

@@ -159,8 +159,7 @@ class KitchenModel(private val api: BatchWiseApi) {
 
     private suspend fun act(done: String, block: suspend () -> Unit): Boolean {
         busy = true
-        val ok = guard(block)
-        busy = false
+        val ok = try { guard(block) } finally { busy = false }
         if (ok) {
             note = done
             load()

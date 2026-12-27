@@ -1,11 +1,9 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.food.DietRule
 import io.github.wellnoted.batchwise.core.food.Severity
@@ -55,14 +53,14 @@ private fun describe(p: MacroProfile): String {
 @Composable
 fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router, me: WebMe) {
     val tab = SettingsTab.of(router.sub)
-    LaunchedEffect(Unit) { model.load() }
+    LoadEffect(Unit) { model.load() }
     Div(attrs = { classes("page-head") }) { H1(attrs = { classes("grow") }) { Text("Settings") } }
     Div(attrs = { classes("row", "tabs") }) {
         SettingsTab.entries.forEach { t ->
             Button(attrs = { classes("chip"); if (tab == t) classes("on"); onClick { router.go(Place.Settings, t.path) } }) { Text(t.label) }
         }
     }
-    LaunchedEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
+    LoadEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
     model.note?.let { Div(attrs = { classes("banner") }) { Text(it) } }
     model.error?.let { msg ->
         Div(attrs = { classes("banner", "error", "row") }) {
@@ -88,7 +86,7 @@ fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router
 
 @Composable
 private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var editing by remember { mutableStateOf<PersonDraft?>(null) }
     var removing by remember { mutableStateOf<Person?>(null) }
     var travelling by remember { mutableStateOf<String?>(null) }
@@ -151,7 +149,7 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
  */
 @Composable
 private fun TripDialog(model: SettingsModel, h: Household, personId: String, onClose: () -> Unit, onAddGuest: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val p = h.person(personId) ?: return
     val tripId = p.tripId
     val trip = tripId?.let { Trips.trip(h, it) }
@@ -230,7 +228,7 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
 
 @Composable
 private fun PersonDialog(model: SettingsModel, h: Household, start: PersonDraft, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var d by remember { mutableStateOf(start) }
     var workingOut by remember { mutableStateOf(false) }
     val guestOnTrip = start.id == null && start.tripId != null
@@ -408,7 +406,7 @@ private fun WorkOutDialog(d: PersonDraft, onUse: (io.github.wellnoted.batchwise.
 
 @Composable
 private fun HouseholdTab(model: SettingsModel, h: Household, me: WebMe) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var zone by remember(h.timeZone) { mutableStateOf(h.timeZone ?: "") }
     var dislikes by remember(h.dislikes) { mutableStateOf(h.dislikes.joinToString(", ")) }
     val browserZone = js("Intl.DateTimeFormat().resolvedOptions().timeZone") as? String
@@ -532,7 +530,7 @@ private fun ExportCard(h: Household, me: WebMe) {
 
 @Composable
 private fun StoresTab(model: SettingsModel, h: Household) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var newStore by remember { mutableStateOf("") }
     var newCat by remember { mutableStateOf("") }
     var newEmoji by remember { mutableStateOf("") }
@@ -589,7 +587,7 @@ private fun StoresTab(model: SettingsModel, h: Household) {
 
 @Composable
 private fun MissingStoreRow(model: SettingsModel, id: String) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember(id) { mutableStateOf(id.replace('-', ' ').replaceFirstChar { it.uppercase() }) }
     Div(attrs = { classes("row") }) {
         Span(attrs = { classes("chip") }) { Text(id) }
@@ -600,7 +598,7 @@ private fun MissingStoreRow(model: SettingsModel, id: String) {
 
 @Composable
 private fun CategoryRow(model: SettingsModel, c: StoreCategoryDef, first: Boolean, last: Boolean) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember(c) { mutableStateOf(c.name) }
     var emoji by remember(c) { mutableStateOf(c.emoji) }
     Li(attrs = { if (c.hidden) classes("hidden-cat") }) {
@@ -623,9 +621,9 @@ private fun CategoryRow(model: SettingsModel, c: StoreCategoryDef, first: Boolea
 
 @Composable
 private fun ProductsTab(model: ProductsModel, h: Household) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { model.load() }
-    LaunchedEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
+    val scope = rememberScreenScope()
+    LoadEffect(Unit) { model.load() }
+    LoadEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
     P(attrs = { classes("small", "muted") }) {
         Text("Foods your recipes use that have no product at the store they're bought from, most-planned first. A product sets the package size for the list, the price, and what goes in the cart.")
     }
@@ -703,8 +701,8 @@ private fun ProductsTab(model: ProductsModel, h: Household) {
 
 @Composable
 private fun DevicesTab(model: SettingsModel, h: Household, me: WebMe) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { model.loadDevices() }
+    val scope = rememberScreenScope()
+    LoadEffect(Unit) { model.loadDevices() }
     var person by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<String?>(null) }
     var renameTo by remember { mutableStateOf("") }
