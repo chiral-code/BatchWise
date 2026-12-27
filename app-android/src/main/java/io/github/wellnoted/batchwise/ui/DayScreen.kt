@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -141,6 +142,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                 }
             }
             if (who != null) item {
+                // Scrolls sideways: with more people than fit, the last chip must not be squeezed into a sliver.
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     members.forEach { p ->
                         val selected = p.id == who.id
@@ -151,7 +153,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Avatar(v.avatar(p.id), 24)
-                                Text(p.name, style = MaterialTheme.typography.labelLarge)
+                                Text(p.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                                 if (selected) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
                             }
                         }

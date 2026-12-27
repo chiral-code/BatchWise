@@ -92,6 +92,9 @@ import io.github.wellnoted.batchwise.server.store.ProposalStatus
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.food.Food
+import kotlin.math.roundToInt
+import io.github.wellnoted.batchwise.core.scaling.BatchPlan
+import io.github.wellnoted.batchwise.core.scaling.PersonPortions
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
@@ -202,7 +205,33 @@ data class PortionView(
     val ofBatch: BatchShareView? = null,
     /** Set when this person has a fixed share of the whole recipe (mode `share`): not sized to a target, so the day may end over. */
     val share: Double? = null,
+    /** The weight of what's on the plate in grams: every line less what's poured off (a soak, a marinade). Null when nothing is measured. */
+    val plateGrams: Double? = null,
+    /**
+     * Ingredient lines that add nothing to this portion's calories and macros, each with what's wrong
+     * and how to fix it. Left out when every line counts.
+     */
+    val gaps: List<IngredientGap> = emptyList(),
 )
+
+/** An ingredient line that doesn't count toward nutrition: [issue] is unmatched_food, unconvertible_unit or no_nutrition. */
+@Serializable
+data class IngredientGap(val index: Int, val name: String, val issue: String, val foodId: String? = null, val message: String, val fix: String)
+
+/** What a cook for the people planned uses of the recipe as written, for a recipe made fresh. */
+@Serializable
+data class BatchUseView(
+    /** The servings the recipe lists. */
+    val recipeServings: Double,
+    /** Percent of the listed ingredients (by weight) these portions use. */
+    val usedPercent: Int,
+    val note: String,
+    val leftovers: List<LeftoverView>,
+)
+
+/** [left] is what stays over of one ingredient: [text] reads "about 550 g Beef liver of the 853 g listed". */
+@Serializable
+data class LeftoverView(val name: String, val amount: Double, val unit: String, val listedAmount: Double, val text: String)
 
 /** One ingredient of a person's portion. */
 @Serializable
@@ -217,6 +246,10 @@ data class PortionLine(
     val text: String,
     /** True when this is what the person said they had, not the portion's amount. */
     val recorded: Boolean = false,
+    /** The amount as people count it, scaled to this portion ("about 1 large onion"), when the recipe gives one. */
+    val household: String? = null,
+    /** Less than 1 when part of this line isn't eaten (0 for a soak that's poured off); left out when all of it is. */
+    val eatenFraction: Double? = null,
 )
 
 /** What set_portion did, and what that person's portion now holds. */
@@ -1342,6 +1375,9 @@ class BatchWiseService(
     }
 
     /** Scaled portions of a recipe for the given people at a date and occasion, without planning it. */
+    /** The portions of a planned meal as it stands, shared with the meals beside it at its occasion. */
+    fun portions(entry: PlanEntry): EntryPortions? = plateCalculator().portions(entry)
+
     fun portions(recipeId: String, personIds: List<String>, date: IsoDate, occasionId: String): Pair<EntryPortions?, List<PlanProblem>> {
         val problems = mutableListOf<PlanProblem>()
         recipe(recipeId)
@@ -1366,8 +1402,10 @@ class BatchWiseService(
         val lines = rounded.lines.mapIndexed { i, l ->
             PortionLine(
                 i, l.name, l.quantity?.amount, l.quantity?.unit?.name,
-                (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name + (l.prep?.let { ", $it" } ?: ""),
+                (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name + (l.household?.let { " ($it)" } ?: "") + (l.prep?.let { ", $it" } ?: "") +
+                    (if (l.eatenFraction == 0.0) " (not eaten)" else if (l.eatenFraction < 1.0) " (${(l.eatenFraction * 100).roundToInt()}% eaten)" else ""),
                 recorded = PortionAmounts.key(i) in p.attendee.amounts,
+                household = l.household, eatenFraction = l.eatenFraction.takeIf { it < 1.0 },
             )
         }
         PortionView(
@@ -1380,6 +1418,8 @@ class BatchWiseService(
             share = p.attendee.share,
             basis = p.solution.basis.basis.name.lowercase(),
             basisReason = p.solution.basis.reason,
+            plateGrams = rounded.plateGrams.takeIf { it > 0 }?.let { Math.round(it).toDouble() },
+            gaps = p.solution.resolved.gaps.map(::gapView),
             lines = lines,
             normalTargetKcal = if (moved) normal!! * p.attendee.servings else null,
             balancing = if (moved) balancingNote(p.attendee.personId, p.target.kcal - normal!!) else null,
@@ -1403,6 +1443,46 @@ class BatchWiseService(
             lines = lines,
             ofBatch = batchShareOf(ep, a.personId),
             share = a.share,
+        )
+    }
+
+    fun gapViews(gaps: List<io.github.wellnoted.batchwise.core.recipe.ResolveWarning>): List<IngredientGap> = gaps.map(::gapView)
+
+    /** What to do about one line that doesn't count toward nutrition, for an agent to act on. */
+    private fun gapView(w: io.github.wellnoted.batchwise.core.recipe.ResolveWarning): IngredientGap {
+        val fix = when (w.issue) {
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.UNMATCHED_FOOD ->
+                "search_foods for '${w.ingredient}', then confirm_ingredient_match, or fix the foodId in save_recipe"
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.NO_NUTRITION -> {
+                val alt = w.foodId?.let { id -> catalog().food(id) }?.let { f -> nutritionAlternatives(f, 2) }.orEmpty()
+                "that food reports no calories: relink '${w.ingredient}' to one that does" +
+                    if (alt.isEmpty()) " (search_foods, an SR Legacy or Branded match)" else ", e.g. " + alt.joinToString { "${it.id} (${it.name})" }
+            }
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.UNCONVERTIBLE_UNIT ->
+                "give the amount in grams or ml, or set_food_details grams_per / density_g_per_ml for ${w.foodId}"
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.UNMEASURED -> "give it a quantity and unit"
+        }
+        return IngredientGap(w.index, w.ingredient, w.issue.name.lowercase(), w.foodId, w.describe(), fix)
+    }
+
+    /**
+     * What these portions use of a recipe made fresh: null for any other recipe, or when they use all of it (or nearly).
+     * The recipe lists the whole batch; a cook for fewer people uses part and the rest stays in the fridge.
+     */
+    fun batchUse(ep: EntryPortions): BatchUseView? {
+        if (ep.recipe.prep != PrepStyle.FRESH || ep.portions.isEmpty()) return null
+        val use = BatchPlan.of(ep.portions.map { PersonPortions(it.attendee.personId, it.solution, 1, it.attendee.servings, it.attendee.amounts) }).use()
+        if (!use.partial) return null
+        val leftovers = use.leftovers.map { l ->
+            LeftoverView(l.name, l.left.amount.let { Math.round(it * 10) / 10.0 }, l.left.unit.name, l.listed.amount,
+                "about ${AmountFormat.format(l.left)} ${l.name} of the ${AmountFormat.format(l.listed)} listed")
+        }
+        val pct = (use.usedFraction * 100).roundToInt()
+        return BatchUseView(
+            use.servings, pct,
+            "Cooking for these people uses only part of the recipe (about $pct% of the ${AmountFormat.decimal(use.servings)} servings it lists). " +
+                "Cook with the amounts in each person's portion, not the recipe's; the rest stays uncooked: put it back in the fridge or plan it for another meal.",
+            leftovers,
         )
     }
 

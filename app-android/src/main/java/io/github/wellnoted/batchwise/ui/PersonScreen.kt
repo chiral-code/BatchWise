@@ -156,28 +156,43 @@ fun PersonEditor(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
 
+            // Two people with one name can't be told apart in a plan or a portion list: a new person with a name someone has is checked first.
+            var sameName by remember { mutableStateOf<Person?>(null) }
+            val doSave: () -> Unit = {
+                scope.launch {
+                    val id = existing?.id ?: newId(name.trim(), h)
+                    withContext(Dispatchers.IO) {
+                        val person = (existing ?: Person(id, name.trim(), kind, kcalOverride = kcal.toDouble(), tripId = tripId))
+                            .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal,
+                                // Saved on the person so every device shows it. Left alone when it wasn't changed, so a default stays a default.
+                                avatar = if (existing != null && avatar == shownAvatar) existing.avatar else avatar)
+                        val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
+                        val changes = listOfNotNull(
+                            Change.UpsertPerson(person).takeIf { person != existing },
+                            Change.SetSchedule(id, schedule).takeIf { schedule != (h.schedules[id] ?: Schedule()) },
+                        )
+                        c.store.commit(if (existing == null) (if (tripId != null) "Add ${person.name} to the trip" else "Add ${person.name}") else "Edit ${person.name}", changes)
+                    }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
+                    onSaved(id)
+                }
+            }
             Button(
                 enabled = name.isNotBlank() && (kcal.toDoubleOrNull() ?: 0.0) > 0,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    scope.launch {
-                        val id = existing?.id ?: newId(name.trim(), h)
-                        withContext(Dispatchers.IO) {
-                            val person = (existing ?: Person(id, name.trim(), kind, kcalOverride = kcal.toDouble(), tripId = tripId))
-                                .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal,
-                                    // Saved on the person so every device shows it. Left alone when it wasn't changed, so a default stays a default.
-                                    avatar = if (existing != null && avatar == shownAvatar) existing.avatar else avatar)
-                            val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
-                            val changes = listOfNotNull(
-                                Change.UpsertPerson(person).takeIf { person != existing },
-                                Change.SetSchedule(id, schedule).takeIf { schedule != (h.schedules[id] ?: Schedule()) },
-                            )
-                            c.store.commit(if (existing == null) (if (tripId != null) "Add ${person.name} to the trip" else "Add ${person.name}") else "Edit ${person.name}", changes)
-                        }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
-                        onSaved(id)
-                    }
+                    val clash = if (existing == null) h.personNamed(name) else null
+                    if (clash != null) sameName = clash else doSave()
                 },
             ) { Text(saveLabel) }
+            sameName?.let { other ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { sameName = null },
+                    title = { Text("There's already a ${other.name}") },
+                    text = { Text("${other.name} (${other.kind.name.lowercase()}) is already in the household. Add this as someone else with the same name, or give them a name that tells them apart (like \"${name.trim()} B\").") },
+                    confirmButton = { androidx.compose.material3.TextButton({ sameName = null; doSave() }) { Text("Add as someone else") } },
+                    dismissButton = { androidx.compose.material3.TextButton({ sameName = null }) { Text("Change the name") } },
+                )
+            }
         }
     }
 }

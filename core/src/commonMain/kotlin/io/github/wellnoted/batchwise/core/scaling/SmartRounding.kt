@@ -53,7 +53,19 @@ object SmartRounding {
     }
 }
 
-data class RoundedLine(val name: String, val quantity: Quantity?, val prep: String?, val grams: Double?)
+/** One line of a portion. [eatenFraction] is the part of it that's eaten (see [io.github.wellnoted.batchwise.core.recipe.RecipeIngredient.eatenFraction]). */
+data class RoundedLine(
+    val name: String,
+    val quantity: Quantity?,
+    val prep: String?,
+    val grams: Double?,
+    val eatenFraction: Double = 1.0,
+    /** The amount as people count it ("about 1 large onion"), scaled like [quantity], when the ingredient has a household measure. */
+    val household: String? = null,
+) {
+    /** Grams of this line on the plate: its weight less what's poured off. */
+    val eatenGrams: Double? get() = grams?.times(eatenFraction)
+}
 
 data class RoundedPortion(
     val solution: PortionSolution,
@@ -61,7 +73,10 @@ data class RoundedPortion(
     /** Nutrients recomputed from the rounded amounts. */
     val nutrients: Nutrients,
     val precise: Boolean,
-)
+) {
+    /** The weight of what's on the plate: every line's eaten grams, leaving out what's poured off. */
+    val plateGrams: Double get() = lines.sumOf { it.eatenGrams ?: 0.0 }
+}
 
 /**
  * The portion as measured: rounded amounts times [servings], and nutrients
@@ -76,15 +91,15 @@ fun PortionSolution.rounded(precise: Boolean = false, servings: Double = 1.0, am
         val ing = l.ingredient
         val unit = ing.unit
         val raw = quantities[i]?.times(servings)
-        if (raw == null || unit == null) return@mapIndexed RoundedLine(ing.name, null, ing.prep, null)
+        if (raw == null || unit == null) return@mapIndexed RoundedLine(ing.name, null, ing.prep, null, ing.eatenFraction)
         val amount = if (precise) raw else SmartRounding.round(raw, unit, ing.role)
         val q = Quantity(amount, unit)
-        RoundedLine(ing.name, q, ing.prep, l.food?.grams(q))
+        RoundedLine(ing.name, q, ing.prep, l.food?.grams(q), ing.eatenFraction, householdFor(ing, q))
     }
     val actual = resolved.lines.indices.map { i -> amountFor(i, amounts) }
     val lines = solved.mapIndexed { i, line ->
         val q = actual[i] ?: return@mapIndexed line
-        line.copy(quantity = q, grams = resolved.lines[i].food?.grams(q))
+        line.copy(quantity = q, grams = resolved.lines[i].food?.grams(q), household = householdFor(resolved.lines[i].ingredient, q))
     }
     val nutrients = if (basis.basis == NutritionBasis.DECLARED) {
         // Unlinked lines carry no nutrition of their own, so the stated numbers stand,
@@ -94,17 +109,24 @@ fun PortionSolution.rounded(precise: Boolean = false, servings: Double = 1.0, am
             val now = lines[i].grams
             val was = solved[i].grams
             if (actual[i] == null || food == null || now == null || was == null) acc
-            else acc + food.nutrientsFor(now) + food.nutrientsFor(was) * -1.0
+            else acc + (food.nutrientsFor(now) + food.nutrientsFor(was) * -1.0) * resolved.lines[i].ingredient.eatenFraction
         }
     } else {
         Nutrients.sum(
             resolved.lines.mapIndexed { i, l ->
                 val g = lines[i].grams
-                if (l.food != null && g != null) l.food.nutrientsFor(g) else Nutrients.ZERO
+                if (l.food != null && g != null) l.eatenNutrients(g) else Nutrients.ZERO
             },
         )
     }
     return RoundedPortion(this, lines, nutrients, precise)
+}
+
+/** [ing]'s household measure for [q] of it: the measure for the whole recipe scaled by how much of the recipe's amount [q] is. Null without a measure, or when [q] is in another unit. */
+private fun householdFor(ing: io.github.wellnoted.batchwise.core.recipe.RecipeIngredient, q: Quantity): String? {
+    val listed = ing.quantity?.takeIf { it > 0 } ?: return null
+    if (ing.unit != q.unit) return null
+    return ing.measure?.scaled(q.amount / listed)
 }
 
 /** Line [i]'s amount from [amounts], when there is one and it fits the line. */

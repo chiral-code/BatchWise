@@ -102,10 +102,13 @@ suspend fun BatchWiseService.swapIngredient(
     newName: String?,
     renameText: Boolean,
     dryRun: Boolean,
+    allowIncomplete: Boolean = false,
 ): SwapReport {
     val old = resolveFoodRef(oldRef, "old_food")
     val new = resolveFoodRef(newRef, "new_food")
     require(old.id != new.id) { "old_food and new_food are the same food (${old.name})" }
+    // A new food with no calories would drop every swapped line out of its recipe's nutrition: refused, naming better ones.
+    val foodWarning = checkFoodForLink(new, allowIncomplete)
     val all = snapshot.library.recipes
     val recipes = when (scope) {
         SwapScope.All -> all
@@ -125,7 +128,7 @@ suspend fun BatchWiseService.swapIngredient(
             note = when {
                 plan.swaps.isEmpty() -> "Nothing to change."
                 else -> "Dry run: nothing was saved. Show this to the user, then call again with dry_run=false to apply it as one change."
-            },
+            } + (foodWarning?.let { " Warning: $it" } ?: ""),
         )
     }
     val what = if (plan.recipesChanged == 1) "'${plan.swaps.single().recipe.title}'" else "${plan.recipesChanged} recipes"

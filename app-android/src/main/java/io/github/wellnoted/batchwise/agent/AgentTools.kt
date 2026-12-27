@@ -128,7 +128,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             str("name", "Their name; leave out for a generic Guest A, B, ..."); int("count", "How many generic guests (default 1, up to 10); ignored with a name")
             str("sex", "male, female or unspecified (with a name)"); num("height_cm", "Height in centimetres (with a name)"); num("weight_kg", "Weight in kilograms (with a name)")
             int("age", "Age in years, 12 to 110 (default 35)"); str("activity", "sedentary, light, moderate, active or very_active (default light)")
-            strArray("restrictions", "Allergies and diets by id or name, e.g. ['peanuts', 'vegetarian']"); bool("child", "A child: never offered alcohol")
+            strArray("restrictions", "Allergies and diets by id or name, e.g. ['peanuts', 'vegetarian']"); bool("child", "A child: never offered alcohol"); bool("confirm_different_person", "Only when someone already has this name and the user says this is a different person; otherwise the name is refused")
             str("saved_person", "Bring a friend already saved in the household (their id) instead")
         },
         spec("remove_trip_guest", "Take a guest off their trip. A generic guest (Guest A) is removed; a saved friend stays in the household's friends, off the trip.") {
@@ -674,7 +674,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     } ?: io.github.wellnoted.batchwise.core.people.ActivityLevel.LIGHT
                     val body = Trips.bodyFor(sex, a.num("height_cm"), a.num("weight_kg"), a.int("age"), activity)
                         ?: throw ToolInputError("height_cm (90 to 250), weight_kg (25 to 350) and age (12 to 110) are needed to work out calories")
-                    val guest = Trips.namedGuest(h, tripId, name, body, a.strings("restrictions").map(::restrictionNamed), (a["child"] as? JsonPrimitive)?.booleanOrNull == true)
+                    val guest = Trips.namedGuest(h, tripId, name, body, a.strings("restrictions").map(::restrictionNamed), (a["child"] as? JsonPrimitive)?.booleanOrNull == true, (a["confirm_different_person"] as? JsonPrimitive)?.booleanOrNull == true)
                     added += guest
                     TripChanges.addGuest(h, tripId, guest)
                 }
@@ -1109,8 +1109,12 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
                     put("name", f.name); f.category?.let { put("category", it) }; f.storeSection?.let { put("aisle", it) }
                     put("role", f.defaultRole.name); put("source", f.source?.kind ?: "household")
                     putJsonObject("per100g") { nutrients(f.per100g) }
+                    io.github.wellnoted.batchwise.core.food.FoodNutrition.problem(f)?.let { put("nutritionComplete", false); put("nutritionProblem", it) }
                     if (f.unitWeightsG.isNotEmpty()) putJsonObject("gramsPer") { f.unitWeightsG.forEach { (k, v) -> put(k, v) } }
-                    if (f.traits.isNotEmpty()) put("allergens", f.traits.joinToString { it.name } + if (f.traitsVerified) "" else " (unconfirmed)")
+                    // Real allergens and diet tags are apart: red meat is a diet tag, not an allergen.
+                    val note = if (f.traitsVerified) "" else " (inferred from the name, not checked)"
+                    io.github.wellnoted.batchwise.core.food.FoodTrait.allergens(f.traits).takeIf { it.isNotEmpty() }?.let { put("allergens", it.joinToString { t -> t.name } + note) }
+                    io.github.wellnoted.batchwise.core.food.FoodTrait.dietTags(f.traits).takeIf { it.isNotEmpty() }?.let { put("dietTags", it.joinToString { t -> t.name } + note) }
                 })
             }
         }, "Looked up ${ids.size} food${if (ids.size == 1) "" else "s"}")

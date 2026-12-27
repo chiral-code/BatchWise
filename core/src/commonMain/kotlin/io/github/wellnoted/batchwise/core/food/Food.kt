@@ -12,11 +12,29 @@ import kotlinx.serialization.Serializable
  * carries traits, and a diet is the set of traits it forbids.
  */
 @Serializable
-enum class FoodTrait {
-    RED_MEAT, PORK, POULTRY, FISH, SHELLFISH, OTHER_ANIMAL, // gelatin, lard, animal rennet
-    DAIRY, EGG, HONEY,
-    GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME,
-    ALCOHOL,
+enum class FoodTrait(
+    /**
+     * True for what a person can be allergic or intolerant to. The rest are diet
+     * tags: what vegetarian, pescatarian, halal or no-alcohol diets avoid. Red
+     * meat is a diet tag, not an allergen.
+     */
+    val isAllergen: Boolean,
+) {
+    RED_MEAT(false), PORK(false), POULTRY(false), FISH(true), SHELLFISH(true), OTHER_ANIMAL(false), // gelatin, lard, animal rennet
+    DAIRY(true), EGG(true), HONEY(false),
+    GLUTEN(true), WHEAT(true), TREE_NUT(true), PEANUT(true), SOY(true), SESAME(true),
+    ALCOHOL(false);
+
+    /** Lower-case words, e.g. "tree nut". */
+    val label: String get() = name.lowercase().replace('_', ' ')
+
+    companion object {
+        /** The allergens among [traits], in declaration order. */
+        fun allergens(traits: Set<FoodTrait>): List<FoodTrait> = entries.filter { it in traits && it.isAllergen }
+
+        /** The diet tags (everything that isn't an allergen) among [traits], in declaration order. */
+        fun dietTags(traits: Set<FoodTrait>): List<FoodTrait> = entries.filter { it in traits && !it.isAllergen }
+    }
 }
 
 @Serializable

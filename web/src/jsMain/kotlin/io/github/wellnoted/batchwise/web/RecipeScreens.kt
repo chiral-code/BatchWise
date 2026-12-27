@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.recipe.PrepText
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
@@ -391,7 +392,7 @@ private fun EditRecipeDialog(model: RecipeDetailModel, r: Recipe, onClose: () ->
         }
         Div(attrs = { classes("field") }) { Label { Text("Intro") }; TextArea(intro, attrs = { onInput { intro = it.value }; attr("rows", "2") }) }
         H3 { Text("Ingredients") }
-        P(attrs = { classes("small", "muted") }) { Text("Amounts are for the whole recipe. Each person's portion is worked out from them.") }
+        P(attrs = { classes("small", "muted") }) { Text("Amounts are for the whole recipe. Each person's portion is worked out from them. Prep is for preparation only (diced, thinly sliced), never an amount.") }
         lines.forEachIndexed { idx, l ->
             Div(attrs = { classes("ing-row") }) {
                 Input(InputType.Text, attrs = { classes("qty"); attr("aria-label", "Amount"); value(l.quantity); onInput { v -> lines = lines.mapIndexed { i, x -> if (i == idx) x.copy(quantity = v.value) else x } } })
@@ -402,6 +403,10 @@ private fun EditRecipeDialog(model: RecipeDetailModel, r: Recipe, onClose: () ->
                 Input(InputType.Text, attrs = { classes("grow"); attr("aria-label", "Ingredient"); value(l.name); onInput { v -> lines = lines.mapIndexed { i, x -> if (i == idx) x.copy(name = v.value) else x } } })
                 Input(InputType.Text, attrs = { attr("aria-label", "Prep"); attr("placeholder", "prep, e.g. diced"); value(l.prep); onInput { v -> lines = lines.mapIndexed { i, x -> if (i == idx) x.copy(prep = v.value) else x } } })
                 Button(attrs = { classes("btn", "text"); attr("aria-label", "Remove ${l.name}"); onClick { lines = lines.filterIndexed { i, _ -> i != idx } } }) { Text("✕") }
+            }
+            // Prep is for preparation only: an amount in it is for the whole recipe and won't scale with the portion.
+            PrepText.amountIn(l.prep)?.let { found ->
+                P(attrs = { classes("small", "error") }) { Text("\"$found\" is an amount. Put amounts in the amount and unit fields; keep prep to how it's prepared (diced, thinly sliced), because an amount here doesn't scale with the portion.") }
             }
         }
         Button(attrs = { classes("btn", "text"); onClick { lines = lines + EditLine("", MeasureUnit.G, "", "", null) } }) { Text("+ Add an ingredient") }
