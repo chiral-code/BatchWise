@@ -110,13 +110,15 @@ class PlannedDrinkStoreTest {
         listOf("DROP TABLE planned_drink", "DROP TABLE drink_count").forEach { driver.execute(null, it, 0) }
         val dinner = PlanEntry("$day:dinner:pip", day, "dinner", MealSource.FromRecipe("r1"), listOf(Attendee("pip")))
         Store(driver).commit("Plan dinner", listOf(Change.UpsertPlanEntry(dinner)))
+        listOf("ALTER TABLE change_log DROP COLUMN batch_id", "DROP TABLE remote_touch").forEach { driver.execute(null, it, 0) }
 
         AppSchema.migrate(driver, 4, AppSchema.VERSION)
         AppSchema.migrate(driver, 4, AppSchema.VERSION) // safe to run twice
-        assertEquals(6L, AppSchema.VERSION)
+        assertEquals(7L, AppSchema.VERSION)
         val s = Store(driver)
         assertEquals(listOf(dinner), s.planEntries(day, day))
         assertEquals(1, s.recentChanges(10).size)
+        assertEquals(32, s.outbox(10).single().batchId?.length, "a change not sent yet gets its id")
         s.commit("People", listOf(Change.UpsertPerson(Person("pip", "Pip", kcalOverride = 2000.0))))
         s.applyRemote(listOf(Change.UpsertPlannedDrink(lemonade.copy(people = listOf("pip"))), Change.SetDrinkCount(lemonade.id, "pip", 1.0)))
         assertEquals(1, s.plannedDrinks(day, day).size)

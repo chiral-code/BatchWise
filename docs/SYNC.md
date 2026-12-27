@@ -63,6 +63,38 @@ Order on each sync: push the outbox, then pull. Do it on app start, after
 local edits (debounced), each time the app comes into view (unless one ran in the
 last minute), and on a periodic WorkManager job. One sync runs at a time in the app.
 
+### A push whose answer gets lost
+
+Each batch in the outbox has an id, made up once on the device. A push says which of them each sent batch is made of
+(several small ones with the same summary go as one):
+
+```jsonc
+{ "summary": "Use a can", "at": "…", "changes": [ … 3 changes … ],
+  "parts": [ { "id": "4f…", "changes": 1 }, { "id": "a0…", "changes": 2 } ] }
+```
+
+The server keeps the ids with the event (`batchIds` in `audit.jsonl`, also after a rotation). When an id comes again, its
+changes are left out, and a batch with nothing else in it is answered with the event it became the first time. So a phone
+that never heard back can send the push again and nothing counts twice. Batches without `parts`, from older apps, are
+applied each time they come. An older server ignores `parts`.
+
+### A server restored from a backup, or replaced
+
+`GET /api/sync/head?after=<lastSeq>` also returns `firstId` and `afterId`, the ids of the server's first event and of the
+event numbered `after`. The phone keeps the ids it knows for the same two and compares them at the start of every sync:
+
+| What it finds | What it means | What the phone does |
+| --- | --- | --- |
+| `lastSeq` isn't behind the phone's, and `afterId` is the event the phone has | Nothing changed | Syncs as usual |
+| Otherwise, with the same `firstId` | The server was restored from a backup | Asks `POST /api/sync/known` which of its batches the server still has, pushes the ones it lost, then takes a fresh snapshot |
+| `lastSeq` is 0 | The server has no history | Copies its whole household to the server |
+| Otherwise | It's another server | Pulls that server's whole feed on top of what it has. What only this phone has stays on this phone |
+
+A phone can only send back its own changes. After a restore, sync **every** phone once, so each returns what it made since
+the backup. What assistants or the browser changed after the backup is only on the phones until then, and is gone once
+they've synced. The sync screen says when any of this happened. An older server sends no ids, so the phone only notices
+when the server is behind it.
+
 ## Change kinds a device doesn't know
 
 A server (or a phone a version ahead) can add a change kind at any time, and a phone on an older build must not

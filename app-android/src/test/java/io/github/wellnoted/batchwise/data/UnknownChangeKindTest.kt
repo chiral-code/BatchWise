@@ -28,7 +28,7 @@ class UnknownChangeKindTest {
         """.trimIndent()
         var calls = 0
         val transport = object : SyncTransport {
-            override fun get(path: String) = if (calls++ == 0) page else """{"lastSeq": 2, "events": []}"""
+            override fun get(path: String) = if (path.startsWith("/sync/changes") && calls++ == 0) page else """{"lastSeq": 2, "events": []}"""
             override fun post(path: String, body: String) = error("nothing to push: $path")
         }
         val report = SyncClient(store, transport, "phone-1").sync()

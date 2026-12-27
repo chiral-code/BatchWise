@@ -3,7 +3,11 @@ package io.github.wellnoted.batchwise.data
 import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.core.state.SyncBatch
 import io.github.wellnoted.batchwise.core.state.SyncChanges
+import io.github.wellnoted.batchwise.core.state.SyncKnown
+import io.github.wellnoted.batchwise.core.state.SyncKnownRequest
+import io.github.wellnoted.batchwise.core.state.SyncPart
 import io.github.wellnoted.batchwise.core.state.SyncPhotos
+import io.github.wellnoted.batchwise.core.state.SyncPosition
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.state.SyncPushResult
 import io.github.wellnoted.batchwise.core.state.SyncSnapshot
@@ -320,12 +324,37 @@ class SyncClient(
         if (!takeSnapshot) store.shareLocalEaten()
         if (takeSnapshot) {
             val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
-            store.replaceWith(Snapshot(snap.library, snap.data))
-            store.setMeta(META_LAST_SEQ, snap.seq.toString())
+            store.atomically {
+                store.replaceWith(Snapshot(snap.library, snap.data))
+                savePosition(snap)
+            }
             return SyncReport(now(), tookSnapshot = true, lastSeq = snap.seq)
         }
         lastSeq = lastSeq ?: 0
         val conflicts = mutableListOf<String>()
+        val history = if (lastSeq!! > 0) historyAt(lastSeq!!) else History.SAME
+        // Set while this phone has to take the server's state again, once its own changes are there.
+        var startOver = history == History.RESTORED
+        when (history) {
+            History.SAME -> Unit
+            History.RESTORED -> {
+                val again = backToOutbox()
+                lastSeq = again.commonSeq
+                conflicts += "The server was put back to an earlier state." +
+                    if (again.batches == 0) "" else " ${again.batches} change${if (again.batches == 1) "" else "s"} it had lost ${if (again.batches == 1) "was" else "were"} sent again."
+            }
+            History.ANOTHER -> {
+                startFresh()
+                lastSeq = 0
+                conflicts += "This isn't the server this phone synced with before. What it has was added here. What only this phone has stays on this phone."
+            }
+            History.EMPTY -> {
+                store.atomically { startFresh(); copyHousehold() }
+                giveBackPhotos()
+                lastSeq = 0
+                conflicts += "The server was empty, so this phone's household was copied to it."
+            }
+        }
         var pushed = 0
         var pulled = 0
         var skipped = 0
@@ -346,7 +375,7 @@ class SyncClient(
         fun send(groups: List<List<Store.OutboxBatch>>, baseSeq: Long): SyncPushResult = decode(
             transport.post(
                 "/sync/push",
-                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, baseSeq, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }) })),
+                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, baseSeq, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }, partsOf(g)) })),
             ),
             SyncPushResult.serializer(),
         )
@@ -425,6 +454,14 @@ class SyncClient(
                     from = to
                 }
             }
+            if (startOver) {
+                // What this phone made goes first, a push at a time. Then the server's state is the household's again.
+                if (store.outboxSize() > held.size) return@repeat
+                val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
+                takeOver(snap)
+                lastSeq = snap.seq
+                startOver = false
+            }
             while (true) {
                 val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
                 unknownKinds += page.skipped
@@ -439,7 +476,10 @@ class SyncClient(
                             pulled++
                         }
                         lastSeq = e.seq
+                        // The first event there is says which history this is (see [historyAt]).
+                        if (lastSeq == 0L) store.setMeta(META_FIRST_EVENT, e.id)
                         store.setMeta(META_LAST_SEQ, e.seq.toString())
+                        store.setMeta(META_LAST_EVENT, e.id)
                     }
                 }
             }
@@ -447,6 +487,105 @@ class SyncClient(
         }
         return report()
     }
+
+    private enum class History { SAME, RESTORED, ANOTHER, EMPTY }
+
+    /**
+     * Whether this phone's position still means the same thing on the server. After a restore from a backup the events it
+     * had seen are gone, or replaced by others with the same numbers, and another server never had them. Either way the
+     * feed would silently leave things out. A server from before [SyncPosition] can only be caught being behind.
+     */
+    private fun historyAt(lastSeq: Long): History {
+        val at = try {
+            decode(transport.get("/sync/head?after=$lastSeq"), SyncPosition.serializer())
+        } catch (e: SyncHttpException) {
+            if (e.code != 404) throw e
+            return History.SAME
+        }
+        val end = at.lastSeq ?: return History.SAME
+        if (end == 0L) return History.EMPTY
+        val first = store.meta(META_FIRST_EVENT)?.takeIf { it.isNotBlank() }
+        val last = store.meta(META_LAST_EVENT)?.takeIf { it.isNotBlank() }
+        if (end >= lastSeq && (last == null || at.afterId == null || at.afterId == last)) {
+            // The first sync since these were kept: trust the position this once.
+            if (first == null) at.firstId?.let { store.setMeta(META_FIRST_EVENT, it) }
+            if (last == null) at.afterId?.let { store.setMeta(META_LAST_EVENT, it) }
+            return History.SAME
+        }
+        return if (first != null && first == at.firstId) History.RESTORED else History.ANOTHER
+    }
+
+    private class Again(val batches: Int, val commonSeq: Long)
+
+    /**
+     * After a restore: puts the batches the server lost back in the outbox. Everything waiting is then compared with what
+     * others changed since the last event this phone and the server surely share.
+     */
+    private fun backToOutbox(): Again {
+        val sent = store.sentBatches()
+        val ids = sent.mapNotNull { it.batchId }
+        val known = if (ids.isEmpty()) emptyMap() else decode(
+            transport.post("/sync/known", AppJson.encodeToString(SyncKnownRequest.serializer(), SyncKnownRequest(ids))),
+            SyncKnown.serializer(),
+        ).known
+        val end = decode(transport.get("/sync/head?after=0"), SyncPosition.serializer()).lastSeq ?: 0
+        // Batches sent before they had ids can only be judged by their number.
+        val (there, lost) = sent.partition { if (it.batchId != null) it.batchId in known else it.serverSeq <= end }
+        val common = there.filter { it.batchId != null }.maxOfOrNull { it.serverSeq } ?: 0
+        store.atomically {
+            store.sendAgain(lost.map { it.localId })
+            val since = heldSince().toMutableMap()
+            store.outbox(Long.MAX_VALUE).forEach { since.getOrPut(it.localId) { common } }
+            saveHeldSince(since)
+        }
+        return Again(lost.size, common)
+    }
+
+    /** The server's state replaces this phone's, with whatever is still waiting here applied on top. */
+    private fun takeOver(snap: SyncSnapshot) = store.atomically {
+        val photos = store.summaries().mapNotNull { r -> r.imagePath?.let { r.id to it } }
+        store.replaceWith(Snapshot(snap.library, snap.data))
+        val recipes = store.summaries().mapTo(hashSetOf()) { it.id }
+        photos.forEach { (id, path) -> if (id in recipes) store.setImagePath(id, path) }
+        PhotoSync.keepAsOwn(store, except = snap.data.recipeImages.keys)
+        store.outbox(Long.MAX_VALUE).forEach { store.applyRemote(it.changes) }
+        savePosition(snap)
+    }.also { giveBackPhotos() }
+
+    /** For another server: this phone's position and the numbers of what it sent mean nothing there. */
+    private fun startFresh() = store.atomically {
+        store.forgetServerSeqs()
+        PhotoSync.keepAsOwn(store)
+        saveHeldSince(emptyMap())
+        store.setMeta(META_LAST_SEQ, "0")
+        store.setMeta(META_FIRST_EVENT, "")
+        store.setMeta(META_LAST_EVENT, "")
+    }
+
+    /** Queues the whole household for a server that has nothing. It goes out with the next push. */
+    private fun copyHousehold() {
+        copyOf(store.wholeSnapshot()).chunked(MAX_CHANGES_PER_PUSH).forEach { store.commit("Copy this phone's household to the server", it) }
+    }
+
+    /** Photos never fail a sync: the ones that don't make it are only missing on other phones. */
+    private fun giveBackPhotos() {
+        val dir = imagesDir ?: return
+        try {
+            PhotoSync.giveBack(dir, PhotoSync.Uploader.over(transport), SHARE_BUDGET_MS)
+        } catch (e: Exception) {
+            log.warning("Couldn't send photos back to the server: ${e.message}")
+        }
+    }
+
+    private fun savePosition(snap: SyncSnapshot) {
+        store.setMeta(META_LAST_SEQ, snap.seq.toString())
+        store.setMeta(META_FIRST_EVENT, snap.firstId.orEmpty())
+        store.setMeta(META_LAST_EVENT, snap.afterId.orEmpty())
+    }
+
+    /** What each of [batches] put into the one that's sent, or nothing when one has no id. */
+    private fun partsOf(batches: List<Store.OutboxBatch>): List<SyncPart> =
+        batches.map { SyncPart(it.batchId ?: return emptyList(), it.changes.size) }
 
     /** The position each held batch was made at, by its local id. */
     private fun heldSince(): Map<Long, Long> =
@@ -557,6 +696,9 @@ class SyncClient(
         const val META_TOKEN = "sync_token"
         const val META_DEVICE = "sync_device_id"
         const val META_LAST_SEQ = "sync_last_seq"
+        /** The ids of the server's first event and of the one at [META_LAST_SEQ], to notice when its history changed. */
+        private const val META_FIRST_EVENT = "sync_first_event"
+        private const val META_LAST_EVENT = "sync_last_event"
         private const val META_HELD_SINCE = "sync_held_since"
         private val HELD_SINCE = kotlinx.serialization.builtins.MapSerializer(Long.serializer(), Long.serializer())
         private val ONE_AT_A_TIME = Any()

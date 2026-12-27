@@ -34,7 +34,7 @@ On Windows, run it with the release launcher so a rebuild can't break the runnin
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BATCHWISE_DATA_DIR` | `./data` (`/data` in Docker) | Where the JSON files live. Back up this folder. |
+| `BATCHWISE_DATA_DIR` | `./data` (`/data` in Docker) | Where the JSON files live. Back up this folder. After restoring a backup, open each phone once: it sends back what it had changed since ([SYNC.md](SYNC.md#a-server-restored-from-a-backup-or-replaced)). |
 | `BATCHWISE_PORT` | `8484` | HTTP port |
 | `BATCHWISE_HOST` | `0.0.0.0` | Bind address |
 | `BATCHWISE_ALLOWED_HOSTS` | *(none)* | Comma-separated host names clients use, e.g. `nas.tail1234.ts.net`. MCP rejects other `Host` headers to block DNS-rebinding attacks. `localhost` is always allowed. `*` disables the check. |
@@ -840,7 +840,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Workbook | `GET /export/workbook.xlsx?from=&to=&trip=&units=us\|metric` (the formatted xlsx, a `Content-Disposition` download with its file name; same access and 366-day cap as the CSV routes) |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Photos | `PUT /images/{sha256}` · `GET /images/{sha256}` · `HEAD /images/{sha256}` · `GET /images/missing?have=` · `POST /images/missing` (device tokens only, see [Recipe photos](#recipe-photos)) |
-| Sync | `GET /sync/snapshot` · `GET /sync/photos` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
+| Sync | `GET /sync/snapshot` · `GET /sync/photos` · `GET /sync/changes?after=` · `POST /sync/push` · `POST /sync/known` (which of a phone's edits the server already has) (see [SYNC.md](SYNC.md)) |
 
 To import another app's recipe export from the machine that has it:
 

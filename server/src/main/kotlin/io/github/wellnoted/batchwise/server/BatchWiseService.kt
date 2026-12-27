@@ -74,10 +74,14 @@ import io.github.wellnoted.batchwise.core.state.SyncBatch
 import io.github.wellnoted.batchwise.core.state.SyncChanges
 import io.github.wellnoted.batchwise.core.state.SyncConflict
 import io.github.wellnoted.batchwise.core.state.SyncEvent
+import io.github.wellnoted.batchwise.core.state.SyncKnown
+import io.github.wellnoted.batchwise.core.state.SyncPosition
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.state.SyncPushResult
 import io.github.wellnoted.batchwise.core.state.SyncPhotos
 import io.github.wellnoted.batchwise.core.state.SyncSnapshot
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Change
@@ -609,8 +613,28 @@ class BatchWiseService(
     suspend fun syncSnapshot(principal: Principal): SyncSnapshot {
         requireDevice(principal)
         val (seq, s) = store.versioned()
-        return SyncSnapshot(seq, s.library, s.data)
+        val at = position(seq)
+        return SyncSnapshot(seq, s.library, s.data, at.firstId, at.afterId)
     }
+
+    /** Where the history stands, with the ids a device checks its position [after] by. */
+    fun position(after: Long): SyncPosition {
+        val index = store.auditIndex
+        return SyncPosition(index.lastOrNull()?.seq ?: 0, index.firstOrNull()?.id, index.lastOrNull { it.seq <= after }?.takeIf { it.seq == after }?.id)
+    }
+
+    /** Which of a device's edits are in the history, for a device whose position no longer fits it. */
+    fun syncKnown(principal: Principal, ids: List<String>): SyncKnown {
+        requireDevice(principal)
+        val asked = ids.toSet()
+        return SyncKnown(seenEdits().filterKeys { it in asked })
+    }
+
+    /** Every edit id in the history, with the event it's in. */
+    private fun seenEdits(): Map<String, Long> = store.auditIndex.flatMap { e -> e.batchIds.map { it to e.seq } }.toMap()
+
+    /** One push at a time, so a device that gives up waiting and sends again finds the first push's edits in the history. */
+    private val pushing = Mutex()
 
     /** Which photo the server has for each recipe: the small read behind a phone's "check photos". */
     suspend fun syncPhotos(principal: Principal): SyncPhotos {
@@ -631,9 +655,11 @@ class BatchWiseService(
      * the same records. Then the last writer wins by timestamp, record by
      * record: what the server has newer is left out, reported, and comes back
      * with the pull that follows. A batch whose changes depend on each other
-     * ([independent]) is skipped whole instead.
+     * ([independent]) is skipped whole instead. An edit the history already
+     * has ([SyncBatch.parts]) isn't applied again: its batch is answered with
+     * the event it became.
      */
-    suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult {
+    suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult = pushing.withLock {
         requireDevice(principal)
         val conflicts = mutableListOf<SyncConflict>()
         val accepted = mutableListOf<FileStore.Pending>()
@@ -641,8 +667,17 @@ class BatchWiseService(
         // Only other devices' events count as conflicts, so batches in this push can't conflict with each other.
         val others = store.auditIndex.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId }
         val now = snapshot
-        push.batches.forEachIndexed { i, batch ->
-            require(batch.changes.isNotEmpty()) { "batch $i is empty" }
+        val seen = if (push.batches.any { it.parts.isNotEmpty() }) seenEdits() else emptyMap()
+        // One per batch that isn't skipped: the event it's already in, or null for the next one committed below.
+        val events = mutableListOf<Long?>()
+        push.batches.forEachIndexed { i, sent ->
+            require(sent.changes.isNotEmpty()) { "batch $i is empty" }
+            require(sent.parts.isEmpty() || sent.parts.sumOf { it.changes } == sent.changes.size) { "batch $i has parts that don't add up to its changes" }
+            val batch = withoutSeen(sent, seen)
+            if (batch == null) {
+                events += sent.parts.maxOf { seen.getValue(it.id) }
+                return@forEachIndexed
+            }
             // Mergeable changes (one can used, a level set) apply on top of whatever else happened.
             val keys = batch.changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
             val touching = others.filter { it.keys.any(keys::contains) }
@@ -655,10 +690,19 @@ class BatchWiseService(
             }
             if (touching.isNotEmpty()) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id }, leftOut = newer.toList())
             // Older apps write whole items without the process field, and whole recipes without prep; keep both.
-            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(changes, now), now), batch.at, push.deviceId)
+            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(changes, now), now), batch.at, push.deviceId, batch.parts.map { it.id })
+            events += null
         }
-        val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
-        return SyncPushResult(applied, conflicts, store.lastSeq)
+        val committed = (if (accepted.isEmpty()) emptyList() else store.commitAll(accepted)).iterator()
+        SyncPushResult(events.map { it ?: committed.next().seq }, conflicts, store.lastSeq)
+    }
+
+    /** [batch] without the edits in [seen], or null when that's all of them. */
+    private fun withoutSeen(batch: SyncBatch, seen: Map<String, Long>): SyncBatch? {
+        if (batch.parts.none { it.id in seen }) return batch
+        var from = 0
+        val fresh = batch.parts.map { p -> p to batch.changes.subList(from, from + p.changes).also { from += p.changes } }.filter { (p, _) -> p.id !in seen }
+        return if (fresh.isEmpty()) null else batch.copy(changes = fresh.flatMap { it.second }, parts = fresh.map { it.first })
     }
 
     /**

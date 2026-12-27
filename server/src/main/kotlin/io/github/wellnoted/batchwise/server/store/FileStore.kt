@@ -114,6 +114,7 @@ class FileStore(private val dir: Path) {
     data class AuditIndex(
         val seq: Long, val id: String, val at: String, val summary: String, val actorName: String,
         val keys: Set<String>, val undoOf: String?, val deviceId: String?,
+        val batchIds: List<String> = emptyList(),
     )
 
     val lastSeq: Long get() = audit.lastSeq
@@ -166,7 +167,7 @@ class FileStore(private val dir: Path) {
     }
 
     /** One batch for [commitAll]. */
-    data class Pending(val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String, val deviceId: String? = null)
+    data class Pending(val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String, val deviceId: String? = null, val batchIds: List<String> = emptyList())
 
     /**
      * Commits several batches under one lock with a single write of the data
@@ -190,7 +191,7 @@ class FileStore(private val dir: Path) {
             AuditEvent(
                 at = p.at, actorId = p.actorId, actorName = p.actorName, summary = p.summary,
                 changes = p.changes.map { it.describe() }, id = UUID.randomUUID().toString(), seq = lastSeq + 1 + i,
-                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), deviceId = p.deviceId,
+                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), deviceId = p.deviceId, batchIds = p.batchIds,
             )
         }
         persist(before, s)

@@ -317,6 +317,39 @@ object PhotoSync {
         return ShareResult(shared, uploaded, skipped, failed, queue.size - ready.size - rejected + unexamined, reason)
     }
 
+    /**
+     * Keeps the downloaded photos of recipes outside [except] as this phone's own, for when the server they came from no
+     * longer has them: otherwise they'd be deleted here as photos the server dropped. [shareLocal] then offers them to the
+     * server, like any photo only this phone has.
+     */
+    fun keepAsOwn(store: Store, except: Set<String> = emptySet()) {
+        val moved = hashMapOf<String, String>()
+        for (r in store.summaries()) {
+            val path = r.imagePath ?: continue
+            if (r.id in except || !isServerFile(path)) continue
+            val own = moved.getOrPut(path) {
+                val file = File(path)
+                val to = File(file.parentFile, "kept-" + file.name.removePrefix("server-"))
+                if (to.isFile || runCatching { file.copyTo(to) }.isSuccess) to.path else path
+            }
+            store.setImagePath(r.id, own)
+            store.setPhotoApplied(r.id, null)
+        }
+    }
+
+    /** Sends the server the downloaded photos it no longer has, so what still points at them works. Stops after [budgetMs]. */
+    fun giveBack(imagesDir: File, uploader: Uploader, budgetMs: Long) {
+        val start = System.currentTimeMillis()
+        val files = imagesDir.listFiles { f -> f.isFile && isServerFile(f.path) && !f.name.endsWith(".part") }.orEmpty()
+            .associateBy { it.name.removePrefix("server-").substringBefore('.') }
+        for (shas in files.keys.chunked(MISSING_CHUNK)) for (sha in uploader.missing(shas)) {
+            if (System.currentTimeMillis() - start > budgetMs) return
+            val file = files[sha] ?: continue
+            val verdict = judge(file)
+            if (verdict.substringBefore(':') == sha) uploader.upload(sha, verdict.substringAfter(':'), file.readBytes())
+        }
+    }
+
     /** "<sha256>:<mime>" for a photo the server would take, or "bad:<why>". */
     private fun judge(file: File): String {
         if (file.length() > MAX_PHOTO_BYTES) return "bad:size"

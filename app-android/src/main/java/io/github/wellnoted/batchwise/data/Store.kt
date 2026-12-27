@@ -157,6 +157,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         return result
     }
 
+    /** Runs [block] as one transaction: all of its writes, or none if it throws. */
+    fun <T> atomically(block: () -> T): T = write(block)
+
     /** Called after each logged commit, e.g. to schedule a sync. */
     @Volatile var onCommit: (() -> Unit)? = null
 
@@ -361,8 +364,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     /**
      * Undoes a logged batch by committing its inverse as a new batch. Refuses
-     * when a later batch touched the same records, as the server does, since
-     * undoing would silently clobber that later work.
+     * when a later batch touched the same records, as the server does, or a
+     * change from elsewhere did, since undoing would silently clobber that
+     * later work.
      */
     fun undo(localId: Long): Long? {
         val entry = q.changeEntry(localId).executeAsOneOrNull() ?: throw UndoRefused("No such change")
@@ -373,6 +377,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         // A later change and its own undo cancel out, so neither blocks.
         val later = touching.filter { l -> l.local_id !in undone && touching.none { it.local_id == l.undo_of } }
         if (later.isNotEmpty()) throw UndoRefused("Later changes touched the same things: " + later.joinToString("; ") { it.summary } + ". Undo those first.")
+        if (q.remoteTouches(localId).executeAsList().any { it == EVERYTHING || it in keys }) {
+            throw UndoRefused("The same thing was changed on another phone or on the server since, and undoing this would overwrite that")
+        }
         val inverse = AppJson.decodeFromString(CHANGES, entry.inverse_json)
         return commit("Undo: ${entry.summary}", inverse, undoOf = localId)
     }
@@ -414,20 +421,32 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                 s = c.apply(s)
             }
             persist(before, s)
+            keys.forEach(q::touchedRemotely)
             keys
         }
     }
 
     /** One logged batch waiting to be pushed. */
-    data class OutboxBatch(val localId: Long, val at: String, val summary: String, val changes: List<Change>, val keys: Set<String> = emptySet())
+    data class OutboxBatch(val localId: Long, val at: String, val summary: String, val changes: List<Change>, val keys: Set<String> = emptySet(), val batchId: String? = null)
 
     fun outbox(limit: Long): List<OutboxBatch> =
-        q.unpushed(limit).executeAsList().map { OutboxBatch(it.local_id, it.at, it.summary, AppJson.decodeFromString(CHANGES, it.changes_json), AppJson.decodeFromString(KEYS, it.keys).toSet()) }
+        q.unpushed(limit).executeAsList().map { OutboxBatch(it.local_id, it.at, it.summary, AppJson.decodeFromString(CHANGES, it.changes_json), AppJson.decodeFromString(KEYS, it.keys).toSet(), it.batch_id) }
 
     fun outboxSize(): Long = q.unpushedCount().executeAsOne()
 
     /** Marks batches as pushed. [serverSeq] is null for a batch the server skipped in a conflict. */
     fun markPushed(results: List<Pair<Long, Long?>>) = write { results.forEach { (localId, seq) -> q.markPushed(seq, localId) } }
+
+    /** A batch the server took: the id it was sent with (null when that was before batches had one) and the event it became. */
+    data class SentBatch(val localId: Long, val batchId: String?, val serverSeq: Long)
+
+    fun sentBatches(): List<SentBatch> = q.sentBatches().executeAsList().map { SentBatch(it.local_id, it.batch_id, it.server_seq!!) }
+
+    /** Puts sent batches back in the outbox, for a server that no longer has them. */
+    fun sendAgain(localIds: List<Long>) = write { localIds.forEach(q::sendAgain) }
+
+    /** Forgets which server events this device's batches became, once those numbers mean something else. */
+    fun forgetServerSeqs() = write { q.forgetServerSeqs() }
 
     /** The record keys of this device's batch that became server event [seq], or null if it isn't ours. */
     fun keysForServerSeq(seq: Long): Set<String>? =
@@ -436,7 +455,26 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     /** True when there's nothing here yet, so a first sync can simply take the server's state. */
     fun isEmpty(): Boolean = recipeCount() == 0L && q.changeLogCount().executeAsOne() == 0L && household() == null
 
-    /** Replaces all household data with a server snapshot (first sync on an empty device). */
+    /** Everything this phone knows of the household, as one snapshot. */
+    fun wholeSnapshot() = Snapshot(
+        library = BatchWiseDocument(foods = userFoods(), recipes = buildList { forEachRecipe(::add) }),
+        data = HouseholdData(
+            household = household() ?: Household(),
+            plan = planEntries(FIRST_DAY, LAST_DAY),
+            inventory = inventory(),
+            ingredientMatches = confirmedMatches(),
+            extras = extras(),
+            eaten = q.allEaten().executeAsList().map { EatenMark(it.entry_id, it.person_id, it.date) },
+            recipeImages = photoPointers(),
+            inventoryImages = inventoryPhotoPointers(),
+            itemCategories = itemCategories(),
+            drinks = plannedDrinks(FIRST_DAY, LAST_DAY),
+            drinkCounts = drinkCounts(FIRST_DAY, LAST_DAY),
+            water = water(FIRST_DAY, LAST_DAY),
+        ),
+    )
+
+    /** Replaces all household data with a server snapshot (first sync on an empty device, or after the server was restored). */
     fun replaceWith(snapshot: Snapshot) = write {
         q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater()
         q.deleteMetaLike("$PHOTO_SERVER%")
@@ -447,6 +485,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         persist(Snapshot(), snapshot)
         // Every Eaten mark now came from the server, so there's nothing local left to share back.
         q.setMeta(META_EATEN_SHARED, "1")
+        q.touchedRemotely(EVERYTHING)
     }
 
     // ---- Recipes ----
@@ -786,6 +825,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun setMeta(key: String, value: String) = write { q.setMeta(key, value) }
 
     companion object {
+        /** In remote_touch: every record, after a snapshot replaced them all. */
+        private const val EVERYTHING = "*"
+        private const val FIRST_DAY = "0000-01-01"
+        private const val LAST_DAY = "9999-12-31"
         private val CHANGES = ListSerializer(Change.serializer())
         private val KEYS = ListSerializer(String.serializer())
         private val ADDS = ListSerializer(Double.serializer())

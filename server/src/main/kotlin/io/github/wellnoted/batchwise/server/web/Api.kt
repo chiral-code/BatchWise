@@ -87,6 +87,7 @@ import io.github.wellnoted.batchwise.server.BrowserSignIn
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
 import io.github.wellnoted.batchwise.server.ForbiddenException
 import io.github.wellnoted.batchwise.core.state.ProposalView
+import io.github.wellnoted.batchwise.core.state.SyncKnownRequest
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.server.NotFoundException
 import io.github.wellnoted.batchwise.core.state.Domain
@@ -1039,6 +1040,9 @@ fun Application.batchWiseModule(
             }
             post("/sync/push") {
                 call.respondJson(HttpStatusCode.OK, service.syncPush(call.principal, call.receiveJson(SyncPush.serializer())))
+            }
+            post("/sync/known") {
+                call.respondJson(HttpStatusCode.OK, service.syncKnown(call.principal, call.receiveJson(SyncKnownRequest.serializer()).ids))
             }
         }
     }
