@@ -229,6 +229,8 @@ class PhoneBackupsTest {
         assertTrue(offer.id.isNotEmpty())
         assertEquals(1, offer.preview.rows.first { it.name == "Recipes" }.added)
         assertTrue(a.backups.restore(offer).changed)
+        // The restore leaves photos to the next sync, which the app starts as soon as it's done.
+        a.client!!.sync()
         b.client.sync()
         for (p in listOf(a, b)) {
             assertEquals(listOf("soup", "soup-2", "stew"), p.store.summaries().map { it.id }.sorted())
