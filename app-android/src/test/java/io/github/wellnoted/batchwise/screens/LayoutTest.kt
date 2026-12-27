@@ -36,6 +36,10 @@ class LayoutTest : ScreenTest() {
         }
         tapIcon("You and Settings")
         look("$phone-settings")
+        // The row is below the fold on the smaller phones.
+        repeat(2) { scroll() }
+        tap("Updates")
+        look("$phone-updates")
     }
 
     private fun lookDown(name: String, pages: Int = 2) = (1..pages).forEach { page ->

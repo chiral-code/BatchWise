@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Grain
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import io.github.wellnoted.batchwise.ui.theme.Card
@@ -183,6 +184,7 @@ private fun Inbox.Kind.icon(): ImageVector = when (this) {
     Inbox.Kind.NAME -> Icons.Outlined.Label
     Inbox.Kind.PROPOSAL -> Icons.Outlined.FactCheck
     Inbox.Kind.CALORIES -> Icons.Outlined.Balance
+    Inbox.Kind.UPDATE -> Icons.Outlined.SystemUpdate
 }
 
 /** Everything the kitchen wants from you. Tapping one marks it read and goes to it. */

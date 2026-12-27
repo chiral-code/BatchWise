@@ -384,6 +384,7 @@ fun BatchWiseApp() {
                         is io.github.wellnoted.batchwise.data.Inbox.Target.NameThis -> nav.navigate(Routes.NAME_THIS)
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Proposal -> nav.navigate(Routes.PROPOSALS)
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Calories -> nav.navigate("person/${Uri.encode(target.personId)}")
+                        is io.github.wellnoted.batchwise.data.Inbox.Target.Updates -> nav.navigate(SettingsCategory.Updates.route)
                         is io.github.wellnoted.batchwise.data.Inbox.Target.Prep -> Unit // the Notifications screen opens its own sheet
                     }
                 }
@@ -402,6 +403,7 @@ fun BatchWiseApp() {
             composable(SettingsCategory.Assistants.route) { AssistantsSettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
             composable(SettingsCategory.Display.route) { DisplaySettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
             composable(SettingsCategory.Sync.route) { SyncSettingsScreen(onBack = { nav.popBackStack() }, go = settingsNav) }
+            composable(SettingsCategory.Updates.route) { UpdatesScreen(onBack = { nav.popBackStack() }) }
             composable(SettingsCategory.Advanced.route) { AdvancedSettingsScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.WATER) { e -> WaterScreen(e.arg("person"), onBack = { nav.popBackStack() }) }
             composable(Routes.BALANCING) { e ->

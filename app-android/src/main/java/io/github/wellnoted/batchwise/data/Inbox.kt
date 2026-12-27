@@ -30,7 +30,7 @@ object Inbox {
     private const val META_READ = "inbox_read"
     private const val META_DISMISSED = "inbox_dismissed"
 
-    enum class Kind { THAW, BATCH, PREP, CHECK, NAME, PROPOSAL, CALORIES }
+    enum class Kind { THAW, BATCH, PREP, CHECK, NAME, PROPOSAL, CALORIES, UPDATE }
 
     /** Where tapping a notice goes, and what to highlight there. */
     sealed interface Target {
@@ -44,6 +44,9 @@ object Inbox {
         data class Proposal(val id: String) : Target
         /** A person's profile, with "Work out my calories" open. */
         data class Calories(val personId: String) : Target
+
+        /** The Updates screen. */
+        data object Updates : Target
 
         /** The sheet for starting prep ahead of a meal (cooking beans). */
         data class Prep(val item: io.github.wellnoted.batchwise.core.inventory.UpcomingPrepItem) : Target
@@ -177,6 +180,10 @@ object Inbox {
                 val name = same.first().name
                 out += Notice("name:${IngredientMatcher.normalizeName(name)}", Kind.NAME, "$NAME_PREFIX$name", "Say what it is, so shopping lists and recipes count it.", Target.NameThis(name))
             }
+        // A newer version of the app (this phone's own, like its updates).
+        io.github.wellnoted.batchwise.data.Updates.available(store)?.let { r ->
+            out += Notice("update:${r.version}", Kind.UPDATE, "BatchWise ${r.version} is available", "Update to get it. Your data is kept.", Target.Updates, dismissable = true)
+        }
         val dismissed = dismissed(store)
         return out.filter { it.id !in dismissed }
     }

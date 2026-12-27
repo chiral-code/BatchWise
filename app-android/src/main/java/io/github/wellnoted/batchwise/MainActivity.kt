@@ -38,6 +38,7 @@ import androidx.lifecycle.lifecycleScope
 import io.github.wellnoted.batchwise.ui.BatchWiseApp
 import io.github.wellnoted.batchwise.ui.theme.BatchWiseTheme
 import io.github.wellnoted.batchwise.ui.theme.Motion
+import io.github.wellnoted.batchwise.update.Updater
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -47,7 +48,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         openInboxIf(intent)
         if (savedInstanceState == null) openRecipeFileIf(intent)
-        lifecycle.addObserver(LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) container.onOpened() })
+        lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) container.onOpened()
+            if (event == Lifecycle.Event.ON_START) Updater.onScreen = true
+            if (event == Lifecycle.Event.ON_STOP) Updater.onScreen = false
+        })
         val crash = CrashLog.last(this)
         setContent(motionRecomposer()) {
             BatchWiseTheme {

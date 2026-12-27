@@ -68,7 +68,7 @@ BatchWise is an Android app (Android 8.0 / API 26 or newer). It isn't on an app 
 4. Add recipes. In **Recipes**, import from a web page or a file. To try the app with ready-made recipes, download [`starter-recipes.batchwise.json`](samples/starter-recipes.batchwise.json) to your phone, open it from **Files**, and choose BatchWise.
 5. Tap **Create plan** on the Recipes tab, pick your days, and let it build the week.
 
-**Updating:** install a newer APK over the old one. Your data is kept.
+**Updating:** BatchWise looks for a new release once a day and updates itself, keeping your data. Android asks you to confirm the first time, and every time on Android 11 or older. You can also install a newer APK over the old one by hand, or turn automatic updates off in Settings > Updates.
 
 **Verifying:** each release lists the APK's SHA-256 checksum. Compare it with `sha256sum` (Linux, macOS) or `Get-FileHash` (Windows) before installing.
 
@@ -135,7 +135,7 @@ Design and format documentation lives in [`docs/`](docs):
 
 ## Privacy
 
-BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode, or asking the assistant, which uses the AI service you set up. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run. If Android's own backup is on in the phone's settings, Android may also keep a copy of the app's data in your Google account.
+BatchWise has no accounts, ads or analytics. Once a day the app asks GitHub whether there is a newer release, which you can turn off in Settings > Updates. Otherwise, without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode, or asking the assistant, which uses the AI service you set up. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run. If Android's own backup is on in the phone's settings, Android may also keep a copy of the app's data in your Google account.
 
 To keep everything safe, save a backup file from Settings > Back up and restore, or from the browser. It has the whole household and its photos, and any phone or server with BatchWise can restore it.
 

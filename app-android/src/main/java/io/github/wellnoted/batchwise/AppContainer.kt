@@ -81,6 +81,8 @@ class AppContainer(context: Context) {
             if (!syncConfigured()) runCatching { store.migrateLocalAvatars() }
         }.start()
         io.github.wellnoted.batchwise.data.ThawWorker.schedule(app)
+        runCatching { io.github.wellnoted.batchwise.data.Updates.forgetInstalled(store, io.github.wellnoted.batchwise.update.Updater.installedVersion(app)) }
+        io.github.wellnoted.batchwise.update.UpdateWorker.schedule(app)
         if (syncConfigured()) {
             SyncWorker.schedulePeriodic(app)
             SyncWorker.soon(app, 0)
