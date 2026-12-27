@@ -1,5 +1,7 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -108,7 +110,7 @@ fun PersonEditor(
           if (PersonSection.WHO in sections) {
             Avatar(avatar, 72)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                PlanView.AVATAR_CHOICES.forEach { e -> Avatar(e, if (e == avatar) 44 else 36, Modifier.clickable { avatar = e }) }
+                PlanView.AVATAR_CHOICES.forEach { e -> Avatar(e, if (e == avatar) 44 else 36, Modifier.selectable(e == avatar, role = Role.RadioButton) { avatar = e }, says = e) }
             }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
           }

@@ -54,6 +54,11 @@ internal fun PortionCalculatorDialog(
     units: WeightUnits,
     onDismiss: () -> Unit,
     save: PortionSave? = null,
+    title: String = "Portion calculator",
+    /** Which of the recipes just cooked this is, when there are more. */
+    which: String? = null,
+    /** Goes on to the next of them without recording this one. */
+    onSkip: (() -> Unit)? = null,
 ) {
     var eatingNow by rememberSaveable { mutableStateOf(setOf<String>()) }
     var whole by rememberSaveable { mutableStateOf(false) }
@@ -81,10 +86,11 @@ internal fun PortionCalculatorDialog(
             if (save == null) TextButton(onClick = onDismiss) { Text("Done") }
             else TextButton(onClick = { save.onSave(grams.takeIf { it > 0 }, eatingNow, whole) }) { Text(save.label) }
         },
-        dismissButton = if (save == null) null else ({ TextButton(onClick = onDismiss) { Text("Close") } }),
-        title = { Text("Portion calculator") },
+        dismissButton = if (save == null) null else ({ if (onSkip == null) TextButton(onClick = onDismiss) { Text("Close") } else TextButton(onClick = onSkip) { Text("Skip") } }),
+        title = { Text(title, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                which?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 Text("Enter the weight of the cooked meal, without the pot.", style = MaterialTheme.typography.bodyMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     WeighIn.entries.forEachIndexed { i, u ->

@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,8 +73,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-private val COOK = Color(0xFFEF6F8E)
-private val EAT = Color(0xFF8CC63F)
+/** A day on the cooking grid: a square for one it's cooked on, a circle for one it's only eaten on, so they differ by more than color. */
+@Composable
+private fun DayMark(cook: Boolean, size: Int = 14) = Box(
+    Modifier.size(size.dp).background(if (cook) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary, if (cook) RoundedCornerShape((size / 5).dp) else CircleShape),
+)
+
+/** A row of the cooking grid read out: "Cooked and eaten Sunday, eaten Monday and Tuesday". */
+internal fun gridRowText(cook: List<LocalDate>, eat: List<LocalDate>): String {
+    fun days(d: List<LocalDate>) = spoken(d.map { it.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()) })
+    return listOfNotNull(cook.takeIf { it.isNotEmpty() }?.let { "cooked and eaten " + days(it) }, eat.takeIf { it.isNotEmpty() }?.let { "eaten " + days(it) })
+        .joinToString().replaceFirstChar { it.uppercase() }
+}
 
 @Composable
 fun WeekScreen(
@@ -224,7 +235,8 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // The rows say their days themselves.
+            Row(Modifier.clearAndSetSemantics { }, verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f))
                 listOf("M", "T", "W", "T", "F", "S", "S").forEach { Text(it, Modifier.width(26.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium) }
             }
@@ -236,7 +248,7 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
                 // Picking works as on the Shopping overview: a picked recipe is highlighted, tapping it again lets it go.
                 Row(
                     Modifier.fillMaxWidth()
-                        .then(if (picking) Modifier.pickable(on) { picked = if (on) picked - id else picked + id } else Modifier)
+                        .then(if (picking) Modifier.pickable(on) { picked = if (on) picked - id else picked + id } else Modifier.semantics(mergeDescendants = true) { })
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -249,12 +261,10 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
                             color = if (picking && !on) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    (0L..6L).forEach { d ->
-                        val date = monday.plusDays(d).toString()
-                        val here = es.filter { it.entry.date == date }
-                        Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                            if (here.isNotEmpty()) Box(Modifier.size(14.dp).background(if (here.any { it.cookDay }) COOK else EAT, CircleShape))
-                        }
+                    // Each day with something: whether it's cooked then.
+                    val days = (0L..6L).map { d -> monday.plusDays(d) }.associateWith { day -> es.filter { it.entry.date == day.toString() }.takeIf { it.isNotEmpty() }?.any { it.cookDay } }
+                    Row(Modifier.clearAndSetSemantics { contentDescription = gridRowText(days.filterValues { it == true }.keys.toList(), days.filterValues { it == false }.keys.toList()) }) {
+                        days.values.forEach { cook -> Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) { cook?.let { DayMark(it) } } }
                     }
                 }
             }
@@ -262,8 +272,8 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
                 Text(if (prepMinutes >= 60) "${prepMinutes / 60}h ${prepMinutes % 60}m" else "${prepMinutes}m", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                Box(Modifier.size(10.dp).background(COOK, CircleShape)); Text("Prep & Eat", style = MaterialTheme.typography.labelMedium)
-                Box(Modifier.size(10.dp).background(EAT, CircleShape)); Text("Eat", style = MaterialTheme.typography.labelMedium)
+                DayMark(true, 10); Text("Prep & Eat", style = MaterialTheme.typography.labelMedium)
+                DayMark(false, 10); Text("Eat", style = MaterialTheme.typography.labelMedium)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!picking) {
@@ -328,7 +338,7 @@ private fun WeekMealRow(e: EntryView, v: PlanView, occasions: List<Pair<String, 
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, 20)
+                AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, e.entry.attendees.map { v.household.person(it.personId)?.name ?: it.personId }, 20)
             }
             Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }

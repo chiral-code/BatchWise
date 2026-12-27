@@ -1,5 +1,9 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -297,10 +301,10 @@ fun RecipeDetailScreen(
     val m = model
 
     // Back from Cooking Mode with the recipe finished: a batch gets a cheer and the weigh-the-batch dialog below; one portion asks to eat it now.
-    val finished by CookingFinish.recipeId.collectAsState()
+    val finished by CookingFinish.recipeIds.collectAsState()
     LaunchedEffect(finished, m) {
-        if (finished != args.recipeId || m == null) return@LaunchedEffect
-        CookingFinish.recipeId.value = null
+        if (finished != listOf(args.recipeId) || m == null) return@LaunchedEffect
+        CookingFinish.recipeIds.value = emptyList()
         val open = withContext(Dispatchers.IO) { openMeals(c.store, m) }
         if (Cook.finishFlow(m.recipe, open) == FinishFlow.EAT_OR_SAVE) eating = true else celebrating = true
     }
@@ -470,7 +474,7 @@ fun RecipeDetailScreen(
                     val days = if (fresh) 1 else m.cooking.flatMap { it.days }.distinct().size.coerceAtLeast(1)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Quantities are for:", style = MaterialTheme.typography.bodyMedium)
-                        AvatarStack(withPortions.map { m.avatar(it.personId) }, 24)
+                        AvatarStack(withPortions.map { m.avatar(it.personId) }, withPortions.map { m.household.person(it.personId)?.name ?: "a guest" }, 24)
                         Text("  ${io.github.wellnoted.batchwise.core.household.RecipeWeek.headcount(withPortions.size, withPortions.count { w -> members.none { it.id == w.personId } })} · $days day${if (days == 1) "" else "s"}" + (withPortions.firstNotNullOfOrNull { it.shownDate }?.takeIf { fresh }?.let { " (${Dates.day(Dates.parse(it))})" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     }
                     // A batch for other days than this week's says which, since "3 days" alone would read as these.
@@ -550,7 +554,7 @@ fun RecipeDetailScreen(
                 if (!m.isDrink) Text("Days in week", style = MaterialTheme.typography.titleLarge)
                 (if (m.isDrink) emptyList() else members).forEach { p ->
                     val w = m.week.firstOrNull { it.personId == p.id }
-                    DaysRow(m.avatar(p.id), m.monday, w?.days.orEmpty()) { day ->
+                    DaysRow(m.avatar(p.id), p.name, m.monday, w?.days.orEmpty()) { day ->
                         scope.launch {
                             val d = day.toString()
                             val on = d in w?.days.orEmpty()
@@ -577,7 +581,7 @@ fun RecipeDetailScreen(
 
                 // Guests on this week's meals eat it too, so they're listed like everyone. Who they are is set on the Day screen: read-only here.
                 if (!m.isDrink) m.week.filter { w -> members.none { it.id == w.personId } }.forEach { w ->
-                    DaysRow(m.avatar(w.personId), m.monday, w.days, null)
+                    DaysRow(m.avatar(w.personId), m.household.person(w.personId)?.name ?: "A guest", m.monday, w.days, null)
                     val kcal = w.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
                     Text(
                         "${m.household.person(w.personId)?.name ?: "A guest"} (guest) eats ${kcal?.let { "$it kcal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}",
@@ -750,16 +754,18 @@ private fun ActionTile(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 
 /** An avatar and the week's seven days, filled where this person eats the recipe. Tapping a day toggles it. */
 @Composable
-private fun DaysRow(avatar: String, monday: LocalDate, days: List<String>, onToggle: ((LocalDate) -> Unit)?) {
+private fun DaysRow(avatar: String, name: String, monday: LocalDate, days: List<String>, onToggle: ((LocalDate) -> Unit)?) {
     val primary = MaterialTheme.colorScheme.primary
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Avatar(avatar, 40)
+        Avatar(avatar, 40, says = name)
         Box(Modifier.size(4.dp))
         (0L..6L).forEach { d ->
             val day = monday.plusDays(d)
             val on = day.toString() in days
             Box(
-                Modifier.size(34.dp).clip(CircleShape).then(if (onToggle != null) Modifier.clickable { onToggle(day) } else Modifier).then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
+                Modifier.size(34.dp).clip(CircleShape).then(if (onToggle != null) Modifier.toggleable(on, role = androidx.compose.ui.semantics.Role.Checkbox) { onToggle(day) } else Modifier)
+                    .semantics(mergeDescendants = true) { contentDescription = "$name, ${Dates.day(day)}"; if (onToggle == null) stateDescription = if (on) "Eats it" else "Doesn't eat it" }
+                    .then(if (on) Modifier.background(primary, CircleShape) else Modifier.border(1.dp, primary.copy(alpha = 0.5f), CircleShape)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)

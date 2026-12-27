@@ -52,7 +52,7 @@ object OnScreenNotes {
     """.trimIndent()
 
     val PREP_SWAPS = """
-        In a prep session, "I'm out of X" or "use Y instead" is for this cook: make the version as above, then move this session's planned meals of that recipe to it with set_meal (same date, occasion and people, recipe_id the new version), so the cook, portions and containers use it. The original recipe stays as it was.
+        In a prep session, "I'm out of X" or "use Y instead" is for this cook: make the version as above, then move this session's planned meals of that recipe to it with set_meal, one call per meal (same date, occasion and people, recipe_id the new version, replaces the meal's entry id). Without replaces the old meal stays beside the new one and both get cooked. The cook, portions and containers then use the version. The original recipe stays as it was.
     """.trimIndent()
 
     /** The note the model sees ahead of the person's words. Short: it rides on every voice turn. */

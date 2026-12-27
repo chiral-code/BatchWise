@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateListOf
@@ -52,7 +53,10 @@ import io.github.wellnoted.batchwise.data.Cook
 import io.github.wellnoted.batchwise.data.Thaw
 import io.github.wellnoted.batchwise.core.inventory.ThawStep
 import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.PrepProgress
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.wellnoted.batchwise.core.cooking.FinishFlow
@@ -69,7 +73,7 @@ internal val RECIPE_COLORS = listOf(0xFFEF6F8E, 0xFF5AA9E6, 0xFF8CC63F, 0xFFF2A5
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit, onOpenChat: () -> Unit = {}, onCook: () -> Unit = {}) {
+fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack: () -> Unit, onOpenRecipe: (String) -> Unit, onOpenChat: () -> Unit = {}, onCook: (List<String>) -> Unit = {}) {
     // Versions made during the cook ("I'm out of rice") join the session; a recipe whose meals moved to one drops out.
     var sessionIds by rememberSaveable { mutableStateOf(recipeIds) }
     val recipeIds = sessionIds
@@ -93,30 +97,66 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
     var cookNotes by remember { mutableStateOf(emptyList<String>()) }
     val c = appContainer()
     val scope = rememberCoroutineScope()
+    val done = remember { mutableStateListOf<String>() }
+    // This session as it was left, with what joined it and what was ticked off.
+    LaunchedEffect(from, to) {
+        val was = withContext(IN_ORDER) { PrepProgress.resume(c.store, sessionIds, from, to) }
+        sessionIds = was.recipes
+        done.clear(); done.addAll(was.done)
+    }
     /** Recipes the assistant saved as versions of ones in this session join it. */
     fun joinSaved(saved: List<String>) {
         scope.launch {
             val joining = withContext(Dispatchers.IO) { PrepSwaps.joining(saved, sessionIds) { id -> c.store.recipeIndex().groupOf(id)?.members?.map { it.id }.orEmpty() } }
-            if (joining.isNotEmpty()) sessionIds = sessionIds + joining
+            if (joining.isEmpty()) return@launch
+            val now = PrepProgress(sessionIds, done.toList())
+            val next = withContext(IN_ORDER) { PrepProgress.join(c.store, from, now, joining) }
+            sessionIds = next.recipes
+            done.addAll(next.done.filter { it !in done })
         }
     }
-    val done = remember { mutableStateListOf<String>() }
     var portioning by rememberSaveable { mutableStateOf<String?>(null) }
     /** Speaking to the assistant: "" for the whole session, else the recipe card the mic was on. */
     var speaking by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var celebrating by rememberSaveable { mutableStateOf<String?>(null) }
+    var celebrating by rememberSaveable { mutableStateOf(false) }
     var eating by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Back from Cooking Mode with the batch finished: a cheer, then the Portion dialog (the existing record-cooking flow); one portion asks to eat it now.
-    val finished by CookingFinish.recipeId.collectAsState()
-    LaunchedEffect(finished, data) {
-        val id = finished
-        if (id == null || id !in recipeIds || data == null) return@LaunchedEffect
-        CookingFinish.recipeId.value = null
-        val r = data?.session?.recipes?.firstOrNull { it.recipe.id == id }
-        if (r != null && Cook.finishFlow(r.recipe, r.entries) == FinishFlow.EAT_OR_SAVE) eating = id else celebrating = id
+    /** After a cook: the recipes still to ask about once the one showing is answered, and how many there were. */
+    var toFinish by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var finishing by rememberSaveable { mutableStateOf(0) }
+
+    /** The next recipe's own question: its Portion dialog, or for a single portion whether to eat it now. */
+    fun askNext() {
+        portioning = null; eating = null
+        val left = data?.session?.recipes.orEmpty().associateBy { it.recipe.id }
+        val next = toFinish.firstOrNull { it in left }
+        toFinish = if (next == null) emptyList() else toFinish.dropWhile { it != next }.drop(1)
+        val r = next?.let(left::get) ?: run { finishing = 0; return }
+        if (Cook.finishFlow(r.recipe, r.entries) == FinishFlow.EAT_OR_SAVE) eating = next else portioning = next
     }
+    fun stopAsking() { portioning = null; eating = null; toFinish = emptyList(); finishing = 0 }
+
+    // Back from Cooking Mode with the batches finished: a cheer, then each recipe's question in turn (the existing record-cooking flow).
+    val finished by CookingFinish.recipeIds.collectAsState()
+    LaunchedEffect(finished, data) {
+        val d = data
+        if (finished.none { it in recipeIds } || d == null) return@LaunchedEffect
+        CookingFinish.recipeIds.value = emptyList()
+        toFinish = d.session.recipes.map { it.recipe.id }.filter { it in finished }
+        finishing = toFinish.size
+        val only = d.session.recipes.singleOrNull { it.recipe.id in finished }
+        if (only != null && Cook.finishFlow(only.recipe, only.entries) == FinishFlow.EAT_OR_SAVE) askNext()
+        else if (finishing > 0) celebrating = true
+    }
+    // All of it portioned: the ticks have done their work.
+    LaunchedEffect(data) {
+        val d = data ?: return@LaunchedEffect
+        if (d.session.recipes.isNotEmpty() || d.portioned.isEmpty()) return@LaunchedEffect
+        done.clear()
+        withContext(IN_ORDER) { PrepProgress.finish(c.store, from, sessionIds) }
+    }
+    val whichOne = if (finishing > 1) "Recipe ${finishing - toFinish.size} of $finishing" else null
 
     ScreenScaffold("Prep session", onBack, floating = {
         data?.let { d ->
@@ -130,7 +170,11 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
         val d = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         val (s, household, units, avatars, portionedTitles) = d
         val color = s.recipes.mapIndexed { i, r -> r.recipe.id to RECIPE_COLORS[i % RECIPE_COLORS.size] }.toMap()
-        fun tick(key: String) { if (key in done) done.remove(key) else done.add(key) }
+        fun tick(key: String) {
+            if (key in done) done.remove(key) else done.add(key)
+            val now = PrepProgress(sessionIds, done.toList())
+            KEEPING.launch { PrepProgress.save(c.store, from, now) }
+        }
         fun amount(q: io.github.wellnoted.batchwise.core.units.Quantity?) = q?.let { Measures.amount(it, units) }
 
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 112.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -142,7 +186,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (s.schedule.tasks.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.Button(onClick = onCook, Modifier.weight(1f)) { Text("Start cooking") }
+                    androidx.compose.material3.Button(onClick = { onCook(sessionIds) }, Modifier.weight(1f)) { Text("Start cooking") }
                     if (planning) androidx.compose.material3.FilledTonalButton(onClick = { planning = false }, Modifier.weight(1f)) { Text("Done planning") }
                     else androidx.compose.material3.OutlinedButton(onClick = { planning = true }, Modifier.weight(1f)) { Text("Plan the order") }
                 }
@@ -183,7 +227,10 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             }
 
             if (d.thaw.isNotEmpty()) {
-                item { Section("Take out of the freezer") }
+                item {
+                    Section("Take out of the freezer")
+                    RemindersOff("the evening something has to come out", Modifier.padding(top = 8.dp))
+                }
                 items(d.thaw, key = { "thaw/" + it.itemId + it.neededBy }) { ThawRow(it, household) }
             }
 
@@ -308,28 +355,29 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
             )
         }
 
-        celebrating?.let { id -> Celebration { celebrating = null; portioning = id } }
+        if (celebrating) Celebration { celebrating = false; askNext() }
         eating?.let { id ->
             val r = s.recipes.firstOrNull { it.recipe.id == id } ?: return@let
             fun finishSingle(eatNow: Boolean) {
-                eating = null
+                askNext()
                 scope.launch {
                     val (logId, plan) = withContext(Dispatchers.IO) { Cook.cookSingle(c.store, c.catalog, r.recipe, r.entries, Dates.today().toString(), eatNow) }
                     cookNotes = plan.notes
                     UndoBus.offer("${r.recipe.title}: ${if (eatNow) "eaten" else Cook.madeText(plan)}", logId)
                 }
             }
-            EatNowDialog(r.recipe.title, onDismiss = { eating = null }, onEat = { finishSingle(true) }, onSave = { finishSingle(false) })
+            EatNowDialog(listOfNotNull(r.recipe.title, whichOne).joinToString("\n"), onDismiss = { askNext() }, onEat = { finishSingle(true) }, onSave = { finishSingle(false) })
         }
         portioning?.let { id ->
             val r: SessionRecipe = s.recipes.firstOrNull { it.recipe.id == id } ?: return@let
-            PortionCalculatorDialog(
+            // Each recipe starts with nothing typed.
+            key(id) { PortionCalculatorDialog(
                 r.shares, { pid -> household.person(pid)?.name ?: pid }, { pid -> avatars[pid] ?: PlanView.defaultAvatar(household, pid) },
                 if (r.sharesByTarget) "${r.recipe.title}: split by each person's calorie target, since it has no nutrition to portion by."
                 else "${r.recipe.title}: split by each person's portion calories.",
-                units, onDismiss = { portioning = null },
+                units, onDismiss = { stopAsking() },
                 save = PortionSave("Portioned") { grams, eatingNow, whole ->
-                    portioning = null
+                    askNext()
                     scope.launch {
                         val today = Dates.today().toString()
                         val plan = withContext(Dispatchers.IO) {
@@ -341,7 +389,8 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                         UndoBus.offer("${r.recipe.title}: $made", id)
                     }
                 },
-            )
+                title = "Portion ${r.recipe.title}", which = whichOne, onSkip = if (finishing > 1) ({ askNext() }) else null,
+            ) }
         }
     }
 }
@@ -423,6 +472,10 @@ internal object PrepSwaps {
     fun joining(saved: List<String>, session: List<String>, dishOf: (String) -> List<String>): List<String> =
         saved.distinct().filter { it !in session && dishOf(it).any { v -> v in session } }
 }
+
+/** Ticks are written one after another, so the last one made is the one that's kept, and still written when the screen closes right after. */
+private val IN_ORDER = Dispatchers.IO.limitedParallelism(1)
+private val KEEPING = CoroutineScope(SupervisorJob() + IN_ORDER)
 
 private data class SessionData(
     val session: PrepSession,

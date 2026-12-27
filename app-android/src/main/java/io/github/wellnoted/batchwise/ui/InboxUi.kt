@@ -1,10 +1,5 @@
 package io.github.wellnoted.batchwise.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -57,10 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import io.github.wellnoted.batchwise.data.Inbox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -193,6 +186,8 @@ private fun Inbox.Kind.icon(): ImageVector = when (this) {
 }
 
 /** Everything the kitchen wants from you. Tapping one marks it read and goes to it. */
+private const val REMINDS_OF = "when to take food out of the freezer, start soaking beans or check on a batch"
+
 @Composable
 fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
     val c = appContainer()
@@ -210,10 +205,13 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
         },
     ) { pad ->
         val (notices, read) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        if (notices.isEmpty()) return@ScreenScaffold EmptyState("All caught up", "Thawing, ferments, quick checks and things to name show up here.", Modifier.padding(pad))
+        if (notices.isEmpty()) return@ScreenScaffold Column(Modifier.padding(pad)) {
+            RemindersOff(REMINDS_OF, Modifier.padding(16.dp))
+            EmptyState("All caught up", "Thawing, ferments, quick checks and things to name show up here.")
+        }
         val (unread, earlier) = Inbox.sections(notices, read)
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-            item { RemindMeRow() }
+            item { RemindersOff(REMINDS_OF, Modifier.padding(16.dp)) }
             listOf("New" to unread, "Earlier" to earlier).forEach { (title, list) ->
                 if (list.isNotEmpty()) item(key = title) {
                     SectionCard(title) {
@@ -281,17 +279,5 @@ private fun NoticeRow(n: Inbox.Notice, unread: Boolean, onDismiss: () -> Unit = 
         if (unread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
         if (n.dismissable) TextButton(onClick = onDismiss) { Text("Not now") }
         else Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** Offers phone notifications too (Android 13+ asks once). */
-@Composable
-private fun RemindMeRow() {
-    if (Build.VERSION.SDK_INT < 33) return
-    val context = LocalContext.current
-    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-    if (!granted) TextButton(onClick = { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, Modifier.padding(horizontal = 8.dp)) {
-        Text("Also send these as phone notifications")
     }
 }

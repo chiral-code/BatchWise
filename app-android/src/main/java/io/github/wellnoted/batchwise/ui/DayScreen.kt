@@ -1,5 +1,9 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -137,17 +141,18 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                 }
             }
             if (who != null) item {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     members.forEach { p ->
                         val selected = p.id == who.id
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { personId = p.id },
+                            modifier = Modifier.clip(RoundedCornerShape(20.dp)).selectable(selected, role = Role.RadioButton) { personId = p.id },
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Avatar(v.avatar(p.id), 24)
                                 Text(p.name, style = MaterialTheme.typography.labelLarge)
+                                if (selected) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
                             }
                         }
                     }
@@ -299,6 +304,7 @@ internal fun mealState(e: EntryView, eaten: Boolean, today: Boolean): String? = 
     e.logged -> "logged"
     eaten -> "eaten"
     e.toCook -> (if (today) "cook today" else "cook") + (e.prepMinutes?.let { ", $it min" } ?: "")
+    e.leftover -> "leftovers"
     e.recipeId == null || e.readyToEat -> null
     else -> "leftovers"
 }
@@ -353,7 +359,7 @@ private fun MealCard(
                         (if (adjustable) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Change the portion") { portioning = true } else Modifier).weight(1f, fill = false),
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, 20)
+                    AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, e.entry.attendees.map { v.household.person(it.personId)?.name ?: it.personId }, 20)
                 }
                 // Cooked already: how much of the batch is their portion, and grams to take once it's been weighed.
                 val store = appContainer().store

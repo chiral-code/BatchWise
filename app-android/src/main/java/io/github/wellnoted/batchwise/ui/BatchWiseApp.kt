@@ -45,6 +45,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.data.UndoRefused
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.data.EntryView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,6 +113,13 @@ private object Routes {
     fun pick(t: PickTarget) = "pick?date=${q(t.date)}&occasion=${q(t.occasionId)}&replacing=${q(t.replacing)}&person=${q(t.personId)}"
 }
 
+/** Opens a planned meal's recipe. A leftover meal's opens as the recipe alone: there's nothing to cook or portion for it. */
+private fun NavHostController.openMeal(e: EntryView) {
+    val leftover = e.leftoverOf
+    if (leftover != null) navigate(Routes.detail(leftover))
+    else e.recipeId?.let { navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) }
+}
+
 private fun NavBackStackEntry.arg(name: String): String? = arguments?.getString(name)?.ifEmpty { null }
 
 @Composable
@@ -163,8 +172,21 @@ fun BatchWiseApp() {
         val t = openCook ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
         FocusBus.openCook.value = null
+        val under = nav.currentBackStackEntry
         // Already in Cooking Mode (the notification was tapped from over the app): nothing to do.
-        if (nav.currentBackStackEntry?.destination?.route != Routes.COOK) nav.navigate(Routes.cook(t.recipeIds, t.from, t.to)) { launchSingleTop = true }
+        if (under?.destination?.route == Routes.COOK) return@LaunchedEffect
+        // Finishing goes back to the prep session or recipe it was started from, which asks how it was portioned, so that's put beneath it when it isn't there.
+        val (from, to) = t.from to t.to
+        if (from != null && to != null) {
+            val there = under?.destination?.route == Routes.PREP && under.arg("from") == from && under.arg("to") == to && under.arg("recipes").orEmpty().split(',').any { it in t.recipeIds }
+            if (!there) nav.navigate(Routes.prep(t.recipeIds, from, to))
+        } else t.recipeIds.firstOrNull()?.let { id ->
+            if (under?.destination?.route != Routes.DETAIL || under.arg("id") != id) {
+                val meal = from?.let { on -> withContext(Dispatchers.IO) { c.store.scopedPlanEntries(on, on).firstOrNull { (it.source as? MealSource.FromRecipe)?.recipeId == id } } }
+                nav.navigate(Routes.detail(id, meal?.date, meal?.occasionId, meal?.id))
+            }
+        }
+        nav.navigate(Routes.cook(t.recipeIds, t.from, t.to)) { launchSingleTop = true }
     }
 
     // A recipe file opened with BatchWise or shared to it.
@@ -245,7 +267,7 @@ fun BatchWiseApp() {
             composable(Destination.Day.route) {
                 DayScreen(
                     onAssistant = { nav.navigate(Routes.assistant()) },
-                    onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
+                    onOpenEntry = { e -> nav.openMeal(e) },
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onBatch = { nav.navigate(Routes.batch(it)) },
                     onBalancing = { nav.navigate(Routes.balancing(it)) },
@@ -254,7 +276,7 @@ fun BatchWiseApp() {
             }
             composable(Destination.Week.route) {
                 WeekScreen(
-                    onOpenEntry = { e -> e.recipeId?.let { nav.navigate(Routes.detail(it, e.entry.date, e.entry.occasionId, e.entry.id)) } },
+                    onOpenEntry = { e -> nav.openMeal(e) },
                     onPick = { nav.navigate(Routes.pick(it)) },
                     onPrepSession = { ids, from, to -> nav.navigate(Routes.prep(ids, from, to)) },
                     onCreatePlan = { nav.navigate(Routes.CREATE_PLAN) },
@@ -266,7 +288,7 @@ fun BatchWiseApp() {
                     e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from")!!, e.arg("to")!!,
                     onBack = { nav.popBackStack() }, onOpenRecipe = { nav.navigate(Routes.detail(it)) },
                     onOpenChat = { nav.navigate(Routes.assistant()) },
-                    onCook = { nav.navigate(Routes.cook(e.arg("recipes").orEmpty().split(',').filter { it.isNotBlank() }, e.arg("from"), e.arg("to"))) },
+                    onCook = { ids -> nav.navigate(Routes.cook(ids, e.arg("from"), e.arg("to"))) },
                 )
             }
             composable(Routes.COOK) { e ->

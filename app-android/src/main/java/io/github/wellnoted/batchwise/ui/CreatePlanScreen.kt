@@ -340,7 +340,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                                         )
                                         Text(ch.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        AvatarStack(ch.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, 20)
+                                        AvatarStack(ch.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, ch.people.map { household.person(it)?.name ?: it }, 20)
                                         if (ch.usesUp.isNotEmpty()) Text("Uses up " + ch.usesUp.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
@@ -374,7 +374,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                             Text(lo.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            AvatarStack(lo.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, 20)
+                                            AvatarStack(lo.people.map { avatars[it] ?: PlanView.defaultAvatar(household, it) }, lo.people.map { household.person(it)?.name ?: it }, 20)
                                         }
                                         TextButton(onClick = { plan = p.copy(leftovers = p.leftovers.filterIndexed { j, _ -> j != i }) }) { Text("Remove") }
                                     }

@@ -1,10 +1,8 @@
 package io.github.wellnoted.batchwise.ui
 
 import android.Manifest
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -217,9 +215,7 @@ fun KitchenToolsSheet(onDismiss: () -> Unit) {
             Text("Timers", style = MaterialTheme.typography.titleLarge)
             if (!KitchenTimers.canNotify(context)) {
                 Text("Notifications are off, so timers can't ring when the app is closed.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = {
-                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }) { Text("Turn on notifications") }
+                TextButton(onClick = { context.openNotificationSettings() }) { Text("Turn on notifications") }
             }
             if (board.timers.isEmpty()) Text("No timers running. Tap the timer button beside a time in a step to start one.", style = MaterialTheme.typography.bodyMedium)
             board.ordered(now).forEach { t -> TimerRow(t, now) }

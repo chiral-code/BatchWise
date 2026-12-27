@@ -333,21 +333,28 @@ object UndoBus {
 
 private val AVATAR_BACKGROUNDS = listOf(0xFFE3F5C8, 0xFFEDE3FA, 0xFFFBE0EC, 0xFFDDEFFB, 0xFFFFF0CC, 0xFFDDF5EE)
 
-/** A person's emoji avatar in a pastel circle. */
+/**
+ * A person's emoji avatar in a pastel circle. A screen reader passes over it, since their name is beside it nearly
+ * everywhere; [says] is what it's called where it stands alone.
+ */
 @Composable
-fun Avatar(emoji: String, size: Int = 32, modifier: Modifier = Modifier) {
+fun Avatar(emoji: String, size: Int = 32, modifier: Modifier = Modifier, says: String? = null) {
     val bg = Color(AVATAR_BACKGROUNDS[(emoji.hashCode() and 0x7fffffff) % AVATAR_BACKGROUNDS.size])
-    Surface(modifier.width(size.dp).height(size.dp), shape = androidx.compose.foundation.shape.CircleShape, color = bg) {
+    Surface(modifier.clearAndSetSemantics { says?.let { contentDescription = it } }.width(size.dp).height(size.dp), shape = androidx.compose.foundation.shape.CircleShape, color = bg) {
         Box(contentAlignment = Alignment.Center) {
             Text(emoji, fontSize = androidx.compose.ui.unit.TextUnit((size * 0.55f), androidx.compose.ui.unit.TextUnitType.Sp))
         }
     }
 }
 
-/** Overlapping avatars, like the attendee badges on a meal card. */
+/** "Sam", "Sam and Alex", "Sam, Alex and Kim". */
+internal fun spoken(items: List<String>): String =
+    if (items.size < 2) items.joinToString() else items.dropLast(1).joinToString() + " and " + items.last()
+
+/** Overlapping avatars, like the attendee badges on a meal card, read out as "For Sam and Alex" from their [names]. */
 @Composable
-fun AvatarStack(emojis: List<String>, size: Int = 26) {
-    Box {
+fun AvatarStack(emojis: List<String>, names: List<String>, size: Int = 26) {
+    Box(Modifier.clearAndSetSemantics { if (names.isNotEmpty()) contentDescription = "For " + spoken(names) }) {
         emojis.forEachIndexed { i, e ->
             Avatar(e, size, Modifier.padding(start = (i * size * 0.7f).dp))
         }
