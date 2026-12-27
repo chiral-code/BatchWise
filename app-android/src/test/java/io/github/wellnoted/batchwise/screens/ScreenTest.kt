@@ -15,6 +15,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -136,8 +137,17 @@ abstract class ScreenTest {
     protected fun words(): List<String> = rule.onAllNodes(HAS_TEXT, useUnmergedTree = true).fetchSemanticsNodes().flatMap(::textOf)
 
     protected fun tab(label: String) { rule.onAllNodes(hasText(label) and hasClickAction()).onLast().performClick(); settle() }
-    protected fun tap(text: String) { rule.onAllNodes(hasText(text, substring = true) and hasClickAction()).onFirst().performClick(); settle() }
-    protected fun tapIcon(description: String) { rule.onAllNodes(hasContentDescription(description, substring = true)).onFirst().performClick(); settle() }
+    protected fun tap(text: String) { click(hasText(text, substring = true) and hasClickAction()) }
+    protected fun tapIcon(description: String) { click(hasContentDescription(description, substring = true)) }
+
+    /** Clicks the first match that can be seen: a list keeps rows that have just scrolled out of view. */
+    private fun click(what: SemanticsMatcher) {
+        val all = rule.onAllNodes(what)
+        val seen = all.fetchSemanticsNodes().indices.firstOrNull { all[it].isDisplayed() }
+            ?: throw AssertionError("Nothing on the screen where ${what.description}. The screen says: ${words()}")
+        all[seen].performClick()
+        settle()
+    }
 
     protected fun scroll() {
         rule.onAllNodes(isRoot()).onFirst().performTouchInput { swipe(Offset(centerX, height * 0.8f), Offset(centerX, height * 0.25f), 600) }

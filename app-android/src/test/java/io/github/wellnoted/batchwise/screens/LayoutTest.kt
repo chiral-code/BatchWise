@@ -26,14 +26,14 @@ class LayoutTest : ScreenTest() {
         lookDown("$phone-recipe", pages = 4)
         tapIcon("Back")
         tapIcon("Back")
-        for (tab in listOf("Day", "Week", "Recipes", "Shopping", "Kitchen")) {
-            tab(tab)
-            lookDown("$phone-$tab")
-        }
         tab("Shopping")
         tap("View all ingredients")
         lookDown("$phone-ingredients")
         tapIcon("Back")
+        for (tab in listOf("Day", "Week", "Recipes", "Shopping", "Kitchen")) {
+            tab(tab)
+            lookDown("$phone-$tab")
+        }
         tapIcon("You and Settings")
         look("$phone-settings")
     }
