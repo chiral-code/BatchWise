@@ -11,20 +11,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Kitchen
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,16 +58,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.data.AreaEdits
 import io.github.wellnoted.batchwise.data.Kitchen
 import kotlin.math.roundToInt
 
@@ -82,7 +98,8 @@ class PanelCollapse : NestedScrollConnection {
 
 /**
  * The top of the Kitchen screen, under the title: how the items are laid out, the other places the kitchen leads to
- * (what can I cook, ferments and starters, Settings), and one row of category chips that filters the items.
+ * (what can I cook, ferments and starters, Settings), the search, a row of the household's storage areas and a row of
+ * categories. The two rows filter the items, together when both are set.
  */
 @Composable
 fun KitchenPanel(
@@ -92,6 +109,11 @@ fun KitchenPanel(
     onWhatToCook: () -> Unit,
     onInProgress: () -> Unit,
     onSettings: () -> Unit,
+    query: String,
+    onQuery: (String) -> Unit,
+    areas: List<AreaEdits.Listing>,
+    area: String?,
+    onArea: (String?) -> Unit,
     chips: List<Kitchen.Chip>,
     selected: String?,
     onSelect: (String?) -> Unit,
@@ -124,9 +146,50 @@ fun KitchenPanel(
                 }
                 IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
             }
+            KitchenSearch(query, onQuery)
+            AreaChips(areas, area, onArea)
             if (chips.isNotEmpty()) CategoryChips(chips, selected, onSelect)
         }
     }
+}
+
+/** Finds items by name as you type, wherever they are. */
+@Composable
+private fun KitchenSearch(query: String, onQuery: (String) -> Unit) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    OutlinedTextField(
+        query, onQuery, Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true,
+        placeholder = { Text("Search the kitchen") },
+        leadingIcon = { Icon(Icons.Outlined.Search, null) },
+        trailingIcon = if (query.isEmpty()) null else ({ IconButton(onClick = { onQuery("") }) { Icon(Icons.Outlined.Close, "Clear search") } }),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+    )
+}
+
+/** "Everywhere" and a chip for each storage area, empty ones too. One at a time; tapping the chosen one again clears it. */
+@Composable
+private fun AreaChips(areas: List<AreaEdits.Listing>, selected: String?, onSelect: (String?) -> Unit) {
+    val state = rememberLazyListState()
+    LaunchedEffect(selected, areas.size) { state.animateScrollToItem(areas.indexOfFirst { it.area.id == selected } + 1) }
+    LazyRow(state = state, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "everywhere") { FilterChip(selected == null, { onSelect(null) }, label = { Text("Everywhere") }) }
+        items(areas, key = { it.area.id }) { l ->
+            FilterChip(
+                selected = selected == l.area.id, onClick = { onSelect(if (selected == l.area.id) null else l.area.id) },
+                label = { Text("${l.area.name} ${l.count}") },
+                leadingIcon = { Icon(l.area.type.icon, null, Modifier.size(FilterChipDefaults.IconSize)) },
+                modifier = Modifier.semantics { contentDescription = "${l.area.name}, ${countText(l.count)}" },
+            )
+        }
+    }
+}
+
+private val StorageLocation.icon: ImageVector get() = when (this) {
+    StorageLocation.FRIDGE -> Icons.Outlined.Kitchen
+    StorageLocation.FREEZER -> Icons.Outlined.AcUnit
+    StorageLocation.PANTRY -> Icons.Outlined.Inventory2
+    StorageLocation.OTHER -> Icons.Outlined.Place
 }
 
 /** "All" and a chip for each category with items. One at a time; tapping the chosen one again clears it. */

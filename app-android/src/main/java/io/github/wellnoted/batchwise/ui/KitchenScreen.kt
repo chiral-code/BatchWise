@@ -137,11 +137,14 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
     var openGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
     // The category chosen in the panel; kept while the screen is, not stored.
     var category by rememberSaveable { mutableStateOf<String?>(null) }
+    // The storage area chosen in the panel, and what's typed in its search; kept the same way.
+    var area by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     val collapse = remember { PanelCollapse() }
-    androidx.activity.compose.BackHandler(enabled = listing != null) { listing = null }
+    androidx.activity.compose.BackHandler(enabled = listing != null || query.isNotEmpty()) { if (listing != null) listing = null else query = "" }
 
     ScreenScaffold(
-        listing?.let { k -> sectionTitle(k) } ?: "Kitchen",
+        listing?.let { k -> sectionTitle(k, view) } ?: "Kitchen",
         onBack = if (listing != null) ({ listing = null }) else null,
         actions = { if (listing == null) SyncButton() },
         floating = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Outlined.Add, null) }, text = { Text("Add") }) },
@@ -160,8 +163,14 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                 TextButton(onClick = onSettings) { Text("Settings") }
             }
         }
-        val v = remember(all, category) { all.filtered(category) }
+        val areaCounts = remember(all) { all.areaCounts() }
+        // An area removed since it was chosen is no filter.
+        val chosenArea = areaCounts.firstOrNull { it.area.id == area }?.area
+        val placed = remember(all, chosenArea) { all.inArea(chosenArea?.id) }
+        val v = remember(placed, category) { placed.filtered(category) }
         val chosen = all.categories.firstOrNull { it.id == category }
+        val filterName = listOfNotNull(chosenArea?.name, chosen?.name).joinToString(" · ")
+        val clearFilters = { area = null; category = null }
 
         val actions = RowActions(
             onOpen = { open = it },
@@ -173,7 +182,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         val sections = buildList {
             if (v.useSoon.isNotEmpty()) add("soon" to v.useSoon)
             if (v.prepped.isNotEmpty() || v.others.isNotEmpty()) add("prepped" to (v.prepped + v.others.flatMap { it.rows }))
-            StorageLocation.entries.forEach { loc -> v.byLocation[loc].orEmpty().takeIf { it.isNotEmpty() }?.let { add("loc:${loc.name}" to it) } }
+            v.byArea.forEach { add(areaKey(it.area) to it.rows) }
             if (v.inProgress.isNotEmpty()) add("proc" to v.inProgress)
             if (v.out.isNotEmpty()) add("out" to v.out)
         }
@@ -184,11 +193,11 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         // Taking the target clears it, which would restart this effect: the scroll and flash run in their own.
         val pendingFocus by FocusBus.pending.collectAsState()
         var target by remember { mutableStateOf<io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem?>(null) }
-        LaunchedEffect(v, pendingFocus) { FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem }?.let { target = it } }
-        LaunchedEffect(target, category) {
+        LaunchedEffect(v, pendingFocus) { FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.KitchenItem }?.let { target = it; query = "" } }
+        LaunchedEffect(target, category, area) {
             val t = target ?: return@LaunchedEffect
-            // The item is hidden by the chosen category: show everything, and this runs again with the item in view.
-            if (category != null && all.allRows.any { it.item.id == t.itemId } && v.allRows.none { it.item.id == t.itemId }) { category = null; return@LaunchedEffect }
+            // The item is hidden by a filter: show everything, and this runs again with the item in view.
+            if ((category != null || area != null) && all.allRows.any { it.item.id == t.itemId } && v.allRows.none { it.item.id == t.itemId }) { clearFilters(); return@LaunchedEffect }
             val row = sections.firstNotNullOfOrNull { (_, rows) -> rows.firstOrNull { it.item.id == t.itemId } }
             if (t.check && row != null) {
                 question = withContext(Dispatchers.IO) { KitchenCheck.questions(c.store, c.catalog, v.today, limit = 50).firstOrNull { it.itemId == t.itemId } }
@@ -199,7 +208,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             if (asList) v.others.firstOrNull { g -> g.rows.any { it.item.id == t.itemId } }?.let { openGroups = openGroups + it.personId }
             if (key != null && listing == null && !asList) {
                 // Start the section's row of cards at the item (others' meals are one card per person).
-                val i = cardsOf(v, key).indexOfFirst { card -> card.any { it.item.id == t.itemId } }
+                val i = cardsOf(v, key, sections.first { it.first == key }.second).indexOfFirst { card -> card.any { it.item.id == t.itemId } }
                 if (i >= 0) rowStates[key] = androidx.compose.foundation.lazy.LazyListState((i - 1).coerceAtLeast(0))
             }
             if (listing != null) scrollAndFlash(listingState, { sections.first { it.first == listing }.second.map { it.item.id } }, { it == t.itemId }) { k -> flashId = k as String? }
@@ -207,20 +216,36 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             target = null
         }
         val shownList = listing?.let { k -> sections.firstOrNull { it.first == k } }
-        if (listing != null && shownList == null && category == null) listing = null
+        if (listing != null && shownList == null && !v.isEmpty) listing = null
+        val found = remember(v, query) { if (query.isBlank()) null else v.search(query) }
         Column(Modifier.fillMaxSize().padding(pad).nestedScroll(collapse)) {
         if (listing == null) KitchenPanel(
             asList, { switched = it }, all.inProgress.size, onWhatToCook, onInProgress, onSettings,
-            all.chips(), category, { category = it }, collapse,
-        ) else if (chosen != null) FilterLine("${chosen.emoji} ${chosen.name}") { category = null }
+            query, { query = it },
+            areaCounts, chosenArea?.id, { id ->
+                area = id
+                // A category with nothing in this area has no chip to clear it with.
+                if (all.inArea(id).chips().none { it.id == category }) category = null
+            },
+            placed.chips(), category, { category = it }, collapse,
+        ) else if (filterName.isNotEmpty()) FilterLine(filterName, clearFilters)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-        if (v.isEmpty) EmptyState("Nothing in ${chosen?.name ?: "this category"}", "No items in the kitchen are in this category.") {
-            OutlinedButton(onClick = { category = null }) { Text("Clear filter") }
+        if (found != null && listing == null) {
+            // Searching: every match as a wide card, whatever section it is in, saying where it is.
+            if (found.isEmpty()) EmptyState(
+                "Nothing found",
+                "No items match \"${query.trim()}\"" + (if (filterName.isEmpty()) "." else " in $filterName."),
+            ) { if (filterName.isNotEmpty()) OutlinedButton(onClick = clearFilters) { Text("Search the whole kitchen") } }
+            else LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
+                items(found, key = { it.item.id }) { ItemRow(it, v, if (it.item.inProgress) batchActions else actions, who = true) }
+            }
+        } else if (v.isEmpty) EmptyState("Nothing in ${filterName.ifEmpty { "this category" }}", "No items in the kitchen are here.") {
+            OutlinedButton(onClick = clearFilters) { Text("Show everything") }
         } else if (shownList != null) {
             // The list view: every item in the section as a wide card, with its counter.
             val (key, rows) = shownList
             LazyColumn(Modifier.fillMaxSize(), state = listingState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
-                items(rows, key = { it.item.id }) { ItemRow(it, v, if (key == "proc") batchActions else actions, who = key == "prepped", flashing = flashId == it.item.id) }
+                items(rows, key = { it.item.id }) { ItemRow(it, v, if (key == "proc") batchActions else actions, who = key == "prepped", place = !isArea(key), flashing = flashId == it.item.id) }
             }
         } else if (asList) LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
             // The list layout: every section in full, each item a wide card with its counter.
@@ -228,7 +253,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                 item(key = key) {
                     val seeAll = when (key) { "prepped" -> onPrepped; "proc" -> onInProgress; else -> null }
                     KitchenSection(
-                        sectionTitle(key) + if (key == "out") " (${v.out.size})" else "",
+                        sectionTitle(key, v), sectionDetail(key, v, rows.size),
                         action = seeAll?.let { f -> { TextButton(onClick = f) { Text("See all") } } },
                     ) {
                         if (key == "prepped") {
@@ -238,27 +263,26 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                                     ItemRow(r, v, actions, flashing = flashId == r.item.id)
                                 }
                             }
-                        } else rows.forEach { ItemRow(it, v, if (key == "proc") batchActions else actions, flashing = flashId == it.item.id) }
+                        } else rows.forEach { ItemRow(it, v, if (key == "proc") batchActions else actions, place = !isArea(key), flashing = flashId == it.item.id) }
                     }
                 }
             }
         } else LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 88.dp)) {
             // The card view, as the Recipes screen: each section a row of picture cards, View all for the list.
-            sections.forEach { (key, _) ->
+            sections.forEach { (key, rows) ->
                 item(key = key) {
                     val viewAll = when (key) {
                         "prepped" -> onPrepped
                         "proc" -> onInProgress
                         else -> ({ listing = key })
                     }
-                    val title = sectionTitle(key) + if (key == "out") " (${v.out.size})" else ""
-                    KitchenSection(title, action = { TextButton(onClick = viewAll) { Text("View all") } }) {
+                    KitchenSection(sectionTitle(key, v), sectionDetail(key, v, rows.size), action = { TextButton(onClick = viewAll) { Text("View all") } }) {
                         androidx.compose.foundation.lazy.LazyRow(
                             state = rowStates[key] ?: androidx.compose.foundation.lazy.rememberLazyListState(),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(cardsOf(v, key), key = { card -> card.first().item.id }) { card ->
+                            items(cardsOf(v, key, rows), key = { card -> card.first().item.id }) { card ->
                                 val first = card.first()
                                 val group = v.others.firstOrNull { g -> g.rows === card }
                                 ItemTile(
@@ -466,13 +490,16 @@ internal fun useByColor(r: Kitchen.Row): Color {
 
 /**
  * A section of the kitchen: a heading, then each item as its own card, like the
- * recipes. [action] sits at the heading's end ("See all").
+ * recipes. [detail] is a small line under the heading, [action] sits at its end ("See all").
  */
 @Composable
-private fun KitchenSection(title: String, action: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+private fun KitchenSection(title: String, detail: String? = null, action: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f).padding(vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
+            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
             action?.invoke()
         }
         content()
@@ -493,25 +520,31 @@ private fun ItemCard(onClick: () -> Unit, modifier: Modifier = Modifier, content
     }
 }
 
-/** A section's heading, by its key. */
-private fun sectionTitle(key: String): String = when {
-    key == "soon" -> "Use soon"
-    key == "prepped" -> "Prepped meals"
-    key == "proc" -> "In progress"
-    key == "out" -> "Out"
-    key.startsWith("loc:") -> StorageLocation.valueOf(key.removePrefix("loc:")).title
-    else -> key
+/** The section key of a storage area. */
+private fun areaKey(area: StorageArea) = "area:${area.id}"
+
+private fun isArea(key: String) = key.startsWith("area:")
+
+/** A section's heading, by its key: a storage area's is the name the household gave it. */
+private fun sectionTitle(key: String, v: Kitchen.View?): String = when (key) {
+    "soon" -> "Use soon"
+    "prepped" -> "Prepped meals"
+    "proc" -> "In progress"
+    "out" -> "Out"
+    else -> v?.byArea?.firstOrNull { areaKey(it.area) == key }?.area?.name ?: "Kitchen"
+}
+
+/** The line under a section's heading: how many items, and for an area what kind of place it is when its name doesn't say. */
+private fun sectionDetail(key: String, v: Kitchen.View, count: Int): String? {
+    if (key == "out") return countText(count)
+    val area = v.byArea.firstOrNull { areaKey(it.area) == key }?.area ?: return null
+    val type = area.type.title.takeIf { area.type != StorageLocation.OTHER && !area.name.contains(it, ignoreCase = true) }
+    return listOfNotNull(type, countText(count)).joinToString(" · ")
 }
 
 /** The cards in a section's row: one per item, and one per person for others' prepped meals. */
-private fun cardsOf(v: Kitchen.View, key: String): List<List<Kitchen.Row>> = when {
-    key == "soon" -> v.useSoon.map(::listOf)
-    key == "prepped" -> v.prepped.map(::listOf) + v.others.map { it.rows }
-    key == "proc" -> v.inProgress.map(::listOf)
-    key == "out" -> v.out.map(::listOf)
-    key.startsWith("loc:") -> v.byLocation[StorageLocation.valueOf(key.removePrefix("loc:"))].orEmpty().map(::listOf)
-    else -> emptyList()
-}
+private fun cardsOf(v: Kitchen.View, key: String, rows: List<Kitchen.Row>): List<List<Kitchen.Row>> =
+    if (key == "prepped") v.prepped.map(::listOf) + v.others.map { it.rows } else rows.map(::listOf)
 
 /**
  * An item as a picture card in a section's row, like the recipe cards: the
@@ -631,10 +664,11 @@ private val io.github.wellnoted.batchwise.core.inventory.ShelfCategory.emoji: St
 
 /**
  * One item as a card. [who] always names whose container a leftover is (the
- * prepped-meals screen); otherwise only when everyone's show. [units] adds a container's weight.
+ * prepped-meals screen); otherwise only when everyone's show. [place] names the storage area, for lists whose
+ * heading doesn't. [units] adds a container's weight.
  */
 @Composable
-private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, units: WeightUnits? = null, flashing: Boolean = false) {
+private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean = false, place: Boolean = true, units: WeightUnits? = null, flashing: Boolean = false) {
     val item = r.item
     val counted = item.count != null && item.batch?.single != true
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -653,8 +687,7 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
                 if (item.together != null) "Stored together" else null,
                 units?.let { u -> if (item.together != null) Containers.totalGrams(item)?.let { "about " + Measures.weight(it, u) } else item.portionGrams?.let { Measures.weight(it, u) + " each" } },
                 units?.let { u -> batchLeftGrams(item)?.let { "about ${Measures.weight(it, u)} left" } },
-                // In the use-soon and prepped lists the place isn't in a header.
-                if (item.isLeftover || r.daysLeft?.let { it <= Kitchen.SOON_DAYS } == true || v.severalAreas(item.location)) v.areaName(item) else null,
+                if (place) v.areaName(item) else null,
                 levelText(item.level),
             )
             if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
