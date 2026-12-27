@@ -164,4 +164,10 @@ object Cookability {
         )
         .take(limit.coerceAtLeast(1))
         .toList()
+
+    /** The recipes that need the fewest things, for when nothing is ready or nearly: fewest missing first, then those using the most of what's here. */
+    fun closest(recipes: List<Recipe>, pantry: Pantry, recent: Set<String> = emptySet(), limit: Int = 6): List<Cookable> =
+        rank(recipes, pantry, recent, includeNotReady = true, limit = Int.MAX_VALUE)
+            .sortedWith(compareBy<Cookable> { it.missing.size }.thenByDescending { it.uses.size })
+            .take(limit.coerceAtLeast(1))
 }

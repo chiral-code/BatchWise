@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
@@ -29,10 +30,9 @@ import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -42,9 +42,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,8 +94,8 @@ class PanelCollapse : NestedScrollConnection {
 }
 
 /**
- * The top of the Kitchen screen, under the title: how the items are laid out, the other places the kitchen leads to
- * (what can I cook, ferments and starters, Settings), the search, a row of the household's storage areas and a row of
+ * The top of the Kitchen screen, under the title: the other places the kitchen leads to (what can I cook, ferments and
+ * starters), how the items are laid out, the search, a row of the household's storage areas and a row of
  * categories. The two rows filter the items, together when both are set.
  */
 @Composable
@@ -108,7 +105,6 @@ fun KitchenPanel(
     inProgress: Int,
     onWhatToCook: () -> Unit,
     onInProgress: () -> Unit,
-    onSettings: () -> Unit,
     query: String,
     onQuery: (String) -> Unit,
     areas: List<AreaEdits.Listing>,
@@ -129,22 +125,15 @@ fun KitchenPanel(
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
-                    SegmentedButton(!asList, { onLayout(false) }, SegmentedButtonDefaults.itemShape(0, 2), icon = {}) {
-                        Icon(Icons.Outlined.GridView, "Cards")
-                    }
-                    SegmentedButton(asList, { onLayout(true) }, SegmentedButtonDefaults.itemShape(1, 2), icon = {}) {
-                        Icon(Icons.AutoMirrored.Outlined.ViewList, "List")
-                    }
+            Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                // The chips scroll sideways when large text makes them wider than the screen.
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(onWhatToCook, { Text("What can I cook?") }, leadingIcon = { Icon(Icons.Outlined.Restaurant, null, Modifier.size(AssistChipDefaults.IconSize)) })
+                    AssistChip(onInProgress, { Text(if (inProgress > 0) "Ferments $inProgress" else "Ferments") }, leadingIcon = { Icon(Icons.Outlined.Science, null, Modifier.size(AssistChipDefaults.IconSize)) })
                 }
-                IconButton(onClick = onWhatToCook) { Icon(Icons.Outlined.Restaurant, "What can I cook?") }
-                IconButton(onClick = onInProgress) {
-                    BadgedBox(badge = { if (inProgress > 0) Badge { Text("$inProgress") } }) {
-                        Icon(Icons.Outlined.Science, if (inProgress > 0) "Ferments and starters in progress, $inProgress" else "Ferments and starters in progress")
-                    }
+                IconButton(onClick = { onLayout(!asList) }) {
+                    Icon(if (asList) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList, if (asList) "Show cards" else "Show a list")
                 }
-                IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings") }
             }
             KitchenSearch(query, onQuery)
             AreaChips(areas, area, onArea)

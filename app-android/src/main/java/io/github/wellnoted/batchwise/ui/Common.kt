@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +18,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -30,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.AppContainer
@@ -38,6 +45,8 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
+import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -100,9 +109,9 @@ fun MacroBar(label: String, value: Double, target: Double, unit: String, color: 
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, style = MaterialTheme.typography.labelLarge)
-            val diff = value - target
+            val over = value.roundToInt() - target.roundToInt()
             Text(
-                "${value.roundToInt()} / ${target.roundToInt()} $unit" + if (target > 0) "  (${if (diff >= 0) "+" else ""}${diff.roundToInt()})" else "",
+                "${value.roundToInt()} / ${target.roundToInt()} $unit" + if (target > 0 && over > 0) " · $over over" else "",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -188,7 +197,7 @@ fun ScreenScaffold(
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     snackbar: androidx.compose.material3.SnackbarHostState? = null,
     floating: @Composable () -> Unit = {},
-    /** Show the notifications bell: the main screens do. */
+    /** Show the notifications bell and the way to Settings: the main screens do. */
     inbox: Boolean = false,
     content: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit,
 ) {
@@ -203,7 +212,7 @@ fun ScreenScaffold(
                         )
                     }
                 },
-                actions = { actions(); if (inbox) InboxBell() },
+                actions = { actions(); if (inbox) { InboxBell(); SettingsButton() } },
                 // The bars' shade, like the bottom bar, a step up from the page.
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -216,6 +225,26 @@ fun ScreenScaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         content = content,
     )
+}
+
+/** Opens Settings; provided by the app around the main screens. */
+val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
+
+/** The way to Settings on every main screen: this phone's person, or a gear on a phone that's no one's. */
+@Composable
+private fun SettingsButton() {
+    val open = LocalOpenSettings.current ?: return
+    // Blank until it's loaded, so the gear doesn't flash first.
+    val face by rememberQuery {
+        val h = store.household()
+        val me = ThisPhone.personId(store, h)
+        if (h == null || me == null) "" else store.avatars()[me] ?: PlanView.defaultAvatar(h, me)
+    }
+    IconButton(onClick = open) {
+        val f = face ?: return@IconButton
+        if (f.isEmpty()) Icon(Icons.Outlined.Settings, "Settings")
+        else Avatar(f, 32, Modifier.clearAndSetSemantics { contentDescription = "You and Settings" })
+    }
 }
 
 /** Undo offers shown by the app-level snackbar, so they survive navigating away from the screen that made the change. */

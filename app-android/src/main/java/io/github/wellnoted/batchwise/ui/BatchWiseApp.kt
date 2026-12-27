@@ -218,7 +218,10 @@ fun BatchWiseApp() {
             }
         },
     ) { padding ->
-      CompositionLocalProvider(LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } }) {
+      CompositionLocalProvider(
+          LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } },
+          LocalOpenSettings provides { nav.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+      ) {
        // The bars' room is taken here, so the screens' own top bars don't leave it a second time.
        Column(Modifier.padding(padding).consumeWindowInsets(padding)) {
         // Timers running anywhere show here, on every screen.

@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LocalBar
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -82,6 +84,8 @@ fun WeekScreen(
     val scope = rememberCoroutineScope()
     var mondayText by rememberSaveable { mutableStateOf(Dates.monday(Dates.today()).toString()) }
     var mainsOnly by rememberSaveable { mutableStateOf(false) }
+    // This week's days before today, folded into one row until it's tapped.
+    var showGone by rememberSaveable { mutableStateOf(false) }
     val monday = LocalDate.parse(mondayText)
     val sunday = monday.plusDays(6)
     val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestUndoable() }
@@ -92,9 +96,6 @@ fun WeekScreen(
     ScreenScaffold(
         if (thisWeek) "This week" else Dates.range(monday, sunday),
         actions = {
-            IconButton(onClick = { mondayText = monday.minusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
-            if (!thisWeek) TextButton(onClick = { mondayText = Dates.monday(Dates.today()).toString() }) { Text("Now") }
-            IconButton(onClick = { mondayText = monday.plusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
             val u = data?.second
             IconButton(enabled = u != null, onClick = {
                 if (u != null) scope.launch {
@@ -133,6 +134,15 @@ fun WeekScreen(
         val mains = setOf("lunch", "dinner")
         val shown = v.entries.filter { !mainsOnly || it.entry.occasionId in mains }
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)) {
+            // Moving between weeks sits under the bar, as on the Day screen.
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { mondayText = monday.minusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
+                    Text(Dates.range(monday, sunday), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (!thisWeek) TextButton(onClick = { mondayText = Dates.monday(Dates.today()).toString() }) { Text("This week") }
+                    IconButton(onClick = { mondayText = monday.plusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
+                }
+            }
             item {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp)) {
                     SegmentedButton(!mainsOnly, { mainsOnly = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("All") }
@@ -140,7 +150,11 @@ fun WeekScreen(
                 }
             }
             if (shown.isNotEmpty()) item { CookGrid(shown, monday) { ids -> onPrepSession(ids, monday.toString(), sunday.toString()) } }
-            items((0L..6L).map { monday.plusDays(it) }, key = { it.toString() }) { day ->
+            val gone = goneDays(monday, Dates.today())
+            if (gone.isNotEmpty()) item(key = "gone") {
+                GoneRow(shown.count { e -> gone.any { it.toString() == e.entry.date } }, showGone) { showGone = !showGone }
+            }
+            items((0L..6L).map { monday.plusDays(it) }.filter { showGone || it !in gone }, key = { it.toString() }) { day ->
                 DaySection(day, v, shown.filter { it.entry.date == day.toString() }, drinks?.get(day.toString()) ?: 0, onOpenEntry, onPick, onOpenDrinks) { e ->
                     scope.launch {
                         val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
@@ -149,6 +163,24 @@ fun WeekScreen(
                 }
             }
         }
+    }
+}
+
+/** The days of the week from [monday] that are over, when it's the week [today] is in. Another week shows whole. */
+internal fun goneDays(monday: LocalDate, today: LocalDate): List<LocalDate> =
+    if (Dates.monday(today) != monday) emptyList() else (0L..6L).map { monday.plusDays(it) }.filter { it < today }
+
+@Composable
+private fun GoneRow(meals: Int, open: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Earlier this week · $meals meal${if (meals == 1) "" else "s"}", Modifier.weight(1f),
+            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) "Hide earlier days" else "Show earlier days", tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

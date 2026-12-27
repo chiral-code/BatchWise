@@ -211,25 +211,25 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
     ) { pad ->
         val (notices, read) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (notices.isEmpty()) return@ScreenScaffold EmptyState("All caught up", "Thawing, ferments, quick checks and things to name show up here.", Modifier.padding(pad))
-        val unread = notices.filter { it.id !in read }
-        val earlier = notices.filter { it.id in read }
+        val (unread, earlier) = Inbox.sections(notices, read)
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
             item { RemindMeRow() }
             listOf("New" to unread, "Earlier" to earlier).forEach { (title, list) ->
                 if (list.isNotEmpty()) item(key = title) {
                     SectionCard(title) {
-                        Inbox.grouped(list).forEachIndexed { i, entry ->
+                        list.forEachIndexed { i, entry ->
                             if (i > 0) HorizontalDivider(Modifier.padding(start = 64.dp))
-                            fun open(n: Inbox.Notice) {
+                            fun open(n: Inbox.Notice, ids: List<String> = listOf(n.id)) {
                                 scope.launch {
-                                    withContext(Dispatchers.IO) { Inbox.markRead(c.store, listOf(n.id), notices.map { it.id }) }
+                                    withContext(Dispatchers.IO) { Inbox.markRead(c.store, ids, notices.map { it.id }) }
                                     // Prep opens its sheet here; the rest go to their screen.
                                     (n.target as? Inbox.Target.Prep)?.let { prep = it } ?: onOpen(n.target)
                                 }
                             }
                             when (entry) {
                                 is Inbox.Entry.Single -> NoticeRow(entry.notice, unread = entry.notice.id !in read, onDismiss = { scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, entry.notice.id) } }) { open(entry.notice) }
-                                is Inbox.Entry.Group -> NoticeGroup(entry, read, onDismiss = { n -> scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }, onOpen = ::open)
+                                is Inbox.Entry.Group -> NoticeGroup(entry, read, onDismiss = { n -> scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }, onOpen = { n -> open(n) })
+                                is Inbox.Entry.Rollup -> NoticeRow(entry.notice, unread = entry.ids.any { it !in read }) { open(entry.notice, entry.ids) }
                             }
                         }
                     }

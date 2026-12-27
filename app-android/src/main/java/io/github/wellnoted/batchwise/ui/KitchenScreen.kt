@@ -158,8 +158,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { adding = true }) { Text("Add something") }
-                // The panel with the gear isn't shown while the kitchen is empty, and Settings (where a phone pairs with
-                // a server) is reached only from there, so an empty phone needs its own way in.
+                // A new phone pairs with its server in Settings, and an empty kitchen is where that's wanted.
                 TextButton(onClick = onSettings) { Text("Settings") }
             }
         }
@@ -220,7 +219,7 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
         val found = remember(v, query) { if (query.isBlank()) null else v.search(query) }
         Column(Modifier.fillMaxSize().padding(pad).nestedScroll(collapse)) {
         if (listing == null) KitchenPanel(
-            asList, { switched = it }, all.inProgress.size, onWhatToCook, onInProgress, onSettings,
+            asList, { switched = it }, all.inProgress.size, onWhatToCook, onInProgress,
             query, { query = it },
             areaCounts, chosenArea?.id, { id ->
                 area = id
