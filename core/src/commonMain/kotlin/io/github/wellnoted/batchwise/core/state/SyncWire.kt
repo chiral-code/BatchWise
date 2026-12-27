@@ -20,7 +20,18 @@ data class SyncEvent(val seq: Long, val id: String, val at: String, val actorNam
 data class SyncChanges(val events: List<SyncEvent>, val lastSeq: Long)
 
 @Serializable
-data class SyncBatch(val summary: String, val at: String, val changes: List<Change>)
+data class SyncBatch(
+    val summary: String, val at: String, val changes: List<Change>,
+    /**
+     * The device's own edits this batch is made of, in order, so the server can tell which it already
+     * has when a push is sent again because its answer got lost. Empty from app versions before this existed.
+     */
+    val parts: List<SyncPart> = emptyList(),
+)
+
+/** One edit made on a device: an [id] it never uses for another edit, and how many of the batch's changes are its. */
+@Serializable
+data class SyncPart(val id: String, val changes: Int)
 
 @Serializable
 data class SyncPush(val deviceId: String, val baseSeq: Long, val batches: List<SyncBatch>)

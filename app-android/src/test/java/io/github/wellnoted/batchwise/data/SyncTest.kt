@@ -62,6 +62,40 @@ class SyncTest {
         "$date:dinner:ande+thomas", date, "dinner", MealSource.FromRecipe(recipeId), listOf(Attendee("thomas"), Attendee("ande")),
     )
 
+    /** The push reaches the server, but its answer never reaches the phone, as when the signal drops. */
+    private class LosesReplies(private val real: SyncTransport, var losing: Boolean = true) : SyncTransport by real {
+        override fun post(path: String, body: String): String {
+            val reply = real.post(path, body)
+            if (losing && path == "/sync/push") throw java.io.IOException("connection reset")
+            return reply
+        }
+    }
+
+    @Test
+    fun aPushWhoseReplyIsLostIsNotCountedTwice() = runBlocking {
+        val store = memoryStoreAt("2026-10-19T12:00:00Z")
+        val net = LosesReplies(HttpTransport("http://127.0.0.1:$port", token), losing = false)
+        val phone = SyncClient(store, net, "phone-a")
+        store.commit("Set up", listOf(Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        phone.sync()
+
+        store.commit("Water", listOf(Change.AddWater("ande", "2026-10-19", 250.0)))
+        store.commit("Water", listOf(Change.AddWater("ande", "2026-10-19", 300.0)))
+        net.losing = true
+        repeat(3) { runCatching { phone.sync() } }
+        // More with the same summary, which goes up joined to the two the server already has.
+        store.commit("Water", listOf(Change.AddWater("ande", "2026-10-19", 400.0)))
+        runCatching { phone.sync() }
+        net.losing = false
+        phone.sync()
+
+        val drunk = listOf(250.0, 300.0, 400.0)
+        assertEquals(drunk, service.snapshot.data.water.single().addsMl, "on the server")
+        assertEquals(drunk, store.water("2026-10-19", "2026-10-19").single().addsMl, "on the phone")
+        assertEquals(0L, store.outboxSize())
+        assertEquals(3L, service.store.lastSeq, "set up, the first two, the third")
+    }
+
     @Test
     fun eatenMarksReachTheOtherPhone() = runBlocking {
         val (a, syncA) = phone("phone-a")

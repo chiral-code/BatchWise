@@ -628,32 +628,60 @@ class BatchWiseService(
      * the same records. Then the last writer wins by timestamp: a newer device
      * batch applies, and an older one is skipped and reported, so the device
      * can show it and re-pull.
+     *
+     * A device that never got the answer to a push sends it again, maybe with newer edits joined on.
+     * The parts of a batch the log already has are left out, and a batch with nothing else in it
+     * answers with the event it made the first time.
      */
     suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult {
         requireDevice(principal)
-        val conflicts = mutableListOf<SyncConflict>()
-        val accepted = mutableListOf<FileStore.Pending>()
-        // Decide every batch first, then commit the accepted ones together (one disk write).
-        // Only other devices' events count as conflicts, so batches in this push can't conflict with each other.
-        val others = store.auditIndex.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId }
-        val now = snapshot
         push.batches.forEachIndexed { i, batch ->
             require(batch.changes.isNotEmpty()) { "batch $i is empty" }
-            // Mergeable changes (one can used, a level set) apply on top of whatever else happened.
-            val keys = batch.changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
-            val touching = others.filter { it.keys.any(keys::contains) }
-            val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
-            val newest = touching.maxByOrNull { it.at }
-            if (newest != null && newest.at > batch.at) {
-                conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id })
-                return@forEachIndexed
+            require(batch.parts.isEmpty() || (batch.parts.all { it.changes > 0 } && batch.parts.sumOf { it.changes } == batch.changes.size)) {
+                "the parts of batch $i don't add up to its ${batch.changes.size} changes"
             }
-            if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
-            // Older apps write whole items without the process field, and whole recipes without prep; keep both.
-            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(batch.changes, now), now), batch.at, push.deviceId)
         }
-        val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
-        return SyncPushResult(applied, conflicts, store.lastSeq)
+        val conflicts = mutableListOf<SyncConflict>()
+        // For each batch not skipped, the event that already has it, or null for one committed now.
+        val known = mutableListOf<Long?>()
+        // Decide every batch first, then commit the accepted ones together (one disk write).
+        val events = store.commitAll {
+            val log = store.auditIndex
+            // Only other devices' events count as conflicts, so batches in this push can't conflict with each other.
+            val others = log.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId }
+            val sent = push.batches.flatMapTo(hashSetOf()) { b -> b.parts.map { it.id } }
+            val have = hashMapOf<String, Long>()
+            if (sent.isNotEmpty()) log.forEach { e -> if (e.deviceId == push.deviceId) e.parts.forEach { if (it in sent) have[it] = e.seq } }
+            val now = snapshot
+            val accepted = mutableListOf<FileStore.Pending>()
+            push.batches.forEachIndexed { i, batch ->
+                var from = 0
+                val fresh = batch.parts.map { p -> p to batch.changes.subList(from, from + p.changes).also { from += p.changes } }.filter { it.first.id !in have }
+                if (batch.parts.isNotEmpty() && fresh.isEmpty()) {
+                    known += batch.parts.maxOf { have.getValue(it.id) }
+                    return@forEachIndexed
+                }
+                val changes = if (batch.parts.isEmpty()) batch.changes else fresh.flatMap { it.second }
+                // Mergeable changes (one can used, a level set) apply on top of whatever else happened.
+                val keys = changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
+                val touching = others.filter { it.keys.any(keys::contains) }
+                val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
+                val newest = touching.maxByOrNull { it.at }
+                if (newest != null && newest.at > batch.at) {
+                    conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id })
+                    return@forEachIndexed
+                }
+                if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
+                // Older apps write whole items without the process field, and whole recipes without prep; keep both.
+                known += null
+                accepted += FileStore.Pending(
+                    principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(changes, now), now), batch.at, push.deviceId,
+                    parts = fresh.map { it.first.id },
+                )
+            }
+            accepted
+        }.iterator()
+        return SyncPushResult(known.map { it ?: events.next().seq }, conflicts, store.lastSeq)
     }
 
     /**

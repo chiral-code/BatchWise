@@ -1,5 +1,10 @@
 package io.github.wellnoted.batchwise.server
 
+import io.github.wellnoted.batchwise.core.state.SyncPart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlin.test.assertNotNull
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.InventoryItem
@@ -172,6 +177,48 @@ class UndoSyncTest {
     }
 
     /** A meal is saved whole, with everyone's amounts in it, so an edit made without someone's logged amounts replaces them. */
+    @Test
+    fun aPushSentAgainIsAppliedOnce() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("bw-resend")
+        val s = BatchWiseService(FileStore(dir))
+        s.submit(admin, "Set up", listOf(Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        fun water(ml: Double) = Change.AddWater("ande", "2026-10-20", ml)
+        fun drunk(of: BatchWiseService) = of.snapshot.data.water.single().addsMl
+        val first = SyncPush("phone", 1, listOf(
+            SyncBatch("Water", "2026-10-20T10:00:00Z", listOf(water(100.0), water(200.0)), listOf(SyncPart("1@a", 1), SyncPart("2@b", 1))),
+            SyncBatch("More", "2026-10-20T10:01:00Z", listOf(water(300.0)), listOf(SyncPart("3@c", 1))),
+        ))
+        assertEquals(listOf(2L, 3L), s.syncPush(admin, first).applied)
+        assertEquals(listOf(2L, 3L), s.syncPush(admin, first).applied, "the same answer")
+        assertEquals(listOf(100.0, 200.0, 300.0), drunk(s))
+
+        // Another phone's edits are its own, whatever it calls them.
+        s.syncPush(admin, first.copy(deviceId = "other", batches = first.batches.drop(1)))
+        assertEquals(listOf(100.0, 200.0, 300.0, 300.0), drunk(s))
+
+        // After a restart, and with the first ones archived, only the new part of a joined batch counts.
+        val again = BatchWiseService(FileStore(dir))
+        assertNotNull(again.store.rotateAudit(over = 1, keep = 1))
+        val joined = SyncPush("phone", 1, listOf(
+            SyncBatch("Water", "2026-10-20T10:02:00Z", listOf(water(100.0), water(200.0), water(400.0)), listOf(SyncPart("1@a", 1), SyncPart("2@b", 1), SyncPart("4@d", 1))),
+            first.batches[1],
+        ))
+        assertEquals(listOf(5L, 3L), again.syncPush(admin, joined).applied)
+        assertEquals(listOf(100.0, 200.0, 300.0, 300.0, 400.0), drunk(again))
+
+        assertFailsWith<IllegalArgumentException> { s.syncPush(admin, SyncPush("phone", 1, listOf(SyncBatch("Bad", "2026-10-20T10:03:00Z", listOf(water(1.0)), listOf(SyncPart("5@e", 2)))))) }
+    }
+
+    @Test
+    fun aPushSentAgainWhileTheFirstIsStillRunningIsAppliedOnce() = runBlocking<Unit> {
+        val s = service()
+        s.submit(admin, "Set up", listOf(Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        val push = SyncPush("phone", 1, listOf(SyncBatch("Water", "2026-10-20T10:00:00Z", listOf(Change.AddWater("ande", "2026-10-20", 250.0)), listOf(SyncPart("1@a", 1)))))
+        val answers = (1..8).map { async(Dispatchers.Default) { s.syncPush(admin, push).applied } }.awaitAll()
+        assertEquals(listOf(listOf(2L)), answers.distinct())
+        assertEquals(listOf(250.0), s.snapshot.data.water.single().addsMl)
+    }
+
     @Test
     fun aMealEditThatWouldReplaceLoggedAmountsIsNoticed() = runBlocking<Unit> {
         val s = service()

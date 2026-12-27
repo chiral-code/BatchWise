@@ -106,20 +106,20 @@ class CrashSafetyTest {
         // Where the log stood before and after the three, from a run that isn't stopped.
         val whole = seeded()
         val from = Files.size(whole.resolve("audit.jsonl"))
-        FileStore(whole).commitAll(batches())
+        FileStore(whole).commitAll { batches() }
         val to = Files.size(whole.resolve("audit.jsonl"))
         val lines = Files.readAllBytes(whole.resolve("audit.jsonl")).withIndex().filter { it.value == '\n'.code.toByte() }.map { it.index + 1L }
         val cuts = ((from..to step 97).toList() + lines + lines.map { it - 1 } + (to - 1)).filter { it in from..to }.distinct()
         for (cut in cuts) {
             val dir = seeded()
             // Stopped with the log written and no file renamed, then the log cut short, as a torn write leaves it.
-            try { FileStore(dir) { if (it.startsWith("replace")) throw Stopped() }.commitAll(batches()) } catch (_: Stopped) {}
+            try { FileStore(dir) { if (it.startsWith("replace")) throw Stopped() }.commitAll { batches() } } catch (_: Stopped) {}
             java.nio.channels.FileChannel.open(dir.resolve("audit.jsonl"), java.nio.file.StandardOpenOption.WRITE).use { it.truncate(cut) }
             val store = FileStore(dir).also { it.recover() }
             val there = (1..3).map { assertWhole(BatchWiseService(store), it, "a log of $cut bytes") }
             assertEquals(1, there.distinct().size, "all or none at $cut: $there")
             assertEquals(cut >= to - 1, there.first(), "at $cut of $to")
-            store.commitAll(batches())
+            store.commitAll { batches() }
             assertEquals(FileStore(dir).auditIndex, store.auditIndex)
         }
     }
@@ -178,7 +178,7 @@ class CrashSafetyTest {
         val dir = seeded()
         try { BatchWiseService(FileStore(dir) { if (it.startsWith("replace")) throw Stopped() }).submit(admin, "change 1", both(1)) } catch (_: Stopped) {}
         // A server from before this ran in between, and didn't know about them.
-        FileStore(dir).commitAll(listOf(FileStore.Pending("phone", "phone", "change 2", both(2), "2026-12-27T00:00:00Z")))
+        FileStore(dir).commitAll { listOf(FileStore.Pending("phone", "phone", "change 2", both(2), "2026-12-27T00:00:00Z")) }
         val again = FileStore(dir).also { it.recover() }
         assertTrue(again.snapshot.data.inventory.any { it.id == "i2" }, "the newer change stays")
         assertEquals(emptyList(), leftovers(dir))

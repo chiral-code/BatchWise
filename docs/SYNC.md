@@ -54,6 +54,12 @@ append them to an outbox as batches:
 { "deviceId": "ande-phone", "baseSeq": <lastSeq at the time of the edits>, "batches": [ … ] }
 ```
 
+Each batch also names the edits it's made of: `"parts": [ { "id": "17@<time>", "changes": 2 }, … ]`, in the
+order of its changes. If the answer to a push is lost, the phone sends it again, maybe with newer edits joined to
+the same batch. The server leaves out the parts it already has from that device, so a glass of water or a used can
+counts once. A batch it already has in full answers with the event it made the first time. App versions from before
+`parts` still work, without this protection.
+
 The response is `{ applied: [seq…], conflicts: [ … ], lastSeq }`. Clear the
 pushed batches from the outbox, then **pull**. The device's own events come
 back in the feed and re-apply idempotently, because changes are whole-record

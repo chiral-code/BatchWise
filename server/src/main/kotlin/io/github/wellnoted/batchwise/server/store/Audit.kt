@@ -1,6 +1,8 @@
 package io.github.wellnoted.batchwise.server.store
 
 import io.github.wellnoted.batchwise.core.state.Change
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -30,6 +32,7 @@ data class Proposal(
  * version can apply it, and applying it again does no harm), [changes]
  * describes what was asked for, and [inverse] reverses it.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AuditEvent(
     val at: String,
@@ -48,4 +51,7 @@ data class AuditEvent(
     val undoOf: String? = null,
     /** The device that originated the change, for sync. Null for server-side writes. */
     val deviceId: String? = null,
+    /** The ids of the device's edits this came from ([io.github.wellnoted.batchwise.core.state.SyncPart]), so none is applied twice. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val parts: List<String> = emptyList(),
 )

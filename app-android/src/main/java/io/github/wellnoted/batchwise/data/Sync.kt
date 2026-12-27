@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.data
 
 import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.core.state.SyncBatch
+import io.github.wellnoted.batchwise.core.state.SyncPart
 import io.github.wellnoted.batchwise.core.state.SyncChanges
 import io.github.wellnoted.batchwise.core.state.SyncPhotos
 import io.github.wellnoted.batchwise.core.state.SyncPush
@@ -348,7 +349,7 @@ class SyncClient(
         fun push(groups: List<List<Store.OutboxBatch>>): SyncPushResult = decode(
             transport.post(
                 "/sync/push",
-                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, lastSeq!!, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }) })),
+                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, lastSeq!!, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }, g.map { SyncPart("${it.localId}@${it.at}", it.changes.size) }) })),
             ),
             SyncPushResult.serializer(),
         )

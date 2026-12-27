@@ -154,7 +154,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
     /** A light index of the audit log. Full events (which can be large, e.g. a whole import) stay on disk. */
     data class AuditIndex(
         val seq: Long, val id: String, val at: String, val summary: String, val actorName: String,
-        val keys: Set<String>, val undoOf: String?, val deviceId: String?,
+        val keys: Set<String>, val undoOf: String?, val deviceId: String?, val parts: List<String> = emptyList(),
     )
 
     val lastSeq: Long get() = audit.lastSeq
@@ -173,7 +173,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
     /** One batch of changes to commit, which becomes one audit event. */
     data class Pending(
         val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String,
-        val deviceId: String? = null, val proposalId: String? = null, val undoOf: String? = null,
+        val deviceId: String? = null, val proposalId: String? = null, val undoOf: String? = null, val parts: List<String> = emptyList(),
     )
 
     /**
@@ -194,9 +194,9 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
      * Commits several batches under one lock with a single write of the data
      * files and the log. Each batch still becomes its own numbered audit event. This keeps
      * a phone's first sync, hundreds of batches, from rewriting the whole
-     * library once per batch.
+     * library once per batch. [decide] picks them under the same lock, so nothing can change in between.
      */
-    suspend fun commitAll(pending: List<Pending>): List<AuditEvent> = mutex.withLock { commitLocked(pending, null) }
+    suspend fun commitAll(decide: () -> List<Pending>): List<AuditEvent> = mutex.withLock { commitLocked(decide(), null) }
 
     private fun commitLocked(pending: List<Pending>, proposalsUpdate: ((List<Proposal>, String) -> List<Proposal>)?): List<AuditEvent> {
         if (pending.isEmpty()) return emptyList()
@@ -216,7 +216,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
             AuditEvent(
                 at = p.at, actorId = p.actorId, actorName = p.actorName, summary = p.summary,
                 changes = p.changes.map { it.describe() }, proposalId = p.proposalId, id = UUID.randomUUID().toString(), seq = firstSeq + i,
-                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), undoOf = p.undoOf, deviceId = p.deviceId,
+                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), undoOf = p.undoOf, deviceId = p.deviceId, parts = p.parts,
             )
         }
         val decided = proposalsUpdate?.invoke(proposals, events.last().id)
