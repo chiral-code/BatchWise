@@ -299,6 +299,11 @@ a.btn { align-self: flex-start; }
 .hero { width: 220px; height: 165px; object-fit: cover; border-radius: var(--shape-m); flex: none; }
 .file-btn input { display: none; }
 .file-btn { cursor: pointer; }
+.section { margin-top: 20px; }
+.file-btn.off { opacity: 0.5; cursor: default; }
+table.plain { width: 100%; border-collapse: collapse; }
+table.plain td { padding: 6px 0; border-bottom: 1px solid var(--outline-variant); }
+table.plain td + td { padding-left: 16px; text-align: right; }
 .portion-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .portion { border: 1px solid var(--outline-variant); border-radius: var(--shape-s); padding: 10px 12px; }
 .recipe-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; align-items: start; }
@@ -351,7 +356,7 @@ textarea.as-text { width: 100%; font-family: ui-monospace, Consolas, monospace; 
 .event.undone > .grow > .row > p { text-decoration: line-through; color: var(--on-surface-variant); }
 
 /* Settings, assistant, water */
-.grid.wide { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.grid.wide { grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); }
 .list li.selected { background: var(--secondary-container); border-radius: var(--shape-s); }
 .hidden-cat { opacity: 0.55; }
 .dialog h3 { margin-top: 12px; }

@@ -118,6 +118,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
     val history = remember { HistoryModel(api) }
     val settings = remember { SettingsModel(api) }
     val products = remember { ProductsModel(api) }
+    val backup = remember { BackupModel(api) }
     val water = remember { WaterModel(api) }
     val assistant = remember { AssistantModel(api, today = { me.today }, zone = { overview.household?.timeZone ?: browserZone() }) }
     var pending by remember { mutableStateOf(0) }
@@ -190,7 +191,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                 router.place == Place.Proposals -> ProposalsScreen(proposals, router)
                 router.place == Place.History -> HistoryScreen(history)
                 router.place == Place.Assistant -> AssistantScreen(assistant)
-                router.place == Place.Settings -> SettingsScreen(settings, products, router, me)
+                router.place == Place.Settings -> SettingsScreen(settings, products, backup, router, me)
                 // These need the household, which arrives a moment after sign-in.
                 else -> P(attrs = { classes("muted") }) { Text("Loading…") }
             }

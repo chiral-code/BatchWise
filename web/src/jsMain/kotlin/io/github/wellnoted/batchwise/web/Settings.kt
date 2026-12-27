@@ -68,6 +68,7 @@ enum class SettingsTab(val path: String, val label: String) {
     STORES("stores", "Stores and categories"),
     PRODUCTS("products", "Products"),
     DEVICES("devices", "Devices"),
+    BACKUP("backup", "Backup"),
     ;
 
     companion object {
@@ -154,7 +155,7 @@ data class PersonDraft(
 }
 
 /** Runs [block]; a refusal becomes [onError]'s message, signing out (401) and cancelling go up. */
-private suspend fun tryApi(onError: (String?) -> Unit, block: suspend () -> Unit): Boolean = try {
+internal suspend fun tryApi(onError: (String?) -> Unit, block: suspend () -> Unit): Boolean = try {
     block()
     true
 } catch (e: ApiException) {

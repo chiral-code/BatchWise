@@ -51,7 +51,7 @@ private fun describe(p: MacroProfile): String {
 }
 
 @Composable
-fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router, me: WebMe) {
+fun SettingsScreen(model: SettingsModel, products: ProductsModel, backup: BackupModel, router: Router, me: WebMe) {
     val tab = SettingsTab.of(router.sub)
     LoadEffect(Unit) { model.load() }
     Div(attrs = { classes("page-head") }) { H1(attrs = { classes("grow") }) { Text("Settings") } }
@@ -79,6 +79,7 @@ fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router
         SettingsTab.STORES -> StoresTab(model, h)
         SettingsTab.PRODUCTS -> ProductsTab(products, h)
         SettingsTab.DEVICES -> DevicesTab(model, h, me)
+        SettingsTab.BACKUP -> BackupTab(backup)
     }
 }
 

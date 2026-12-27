@@ -18,12 +18,13 @@ import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.Ul
 import kotlin.js.Date
 
-/** "Sun, Nov 1, 7:42 PM" in this browser's time zone. */
+/** "Sun, Nov 1, 7:42 PM" in this browser's time zone, with the year when it isn't this one. */
 internal fun whenText(iso: String): String {
     val d = Date(iso)
     if (d.getTime().isNaN()) return iso
     return d.toLocaleString("en-US", dateLocaleOptions {
         weekday = "short"; day = "numeric"; month = "short"; hour = "numeric"; minute = "2-digit"
+        if (d.getFullYear() != Date().getFullYear()) year = "numeric"
     })
 }
 

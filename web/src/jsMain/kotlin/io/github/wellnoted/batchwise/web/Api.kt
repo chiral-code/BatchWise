@@ -1,5 +1,8 @@
 package io.github.wellnoted.batchwise.web
 
+import io.github.wellnoted.batchwise.core.backup.BackupEntry
+import io.github.wellnoted.batchwise.core.backup.BackupOffer
+import io.github.wellnoted.batchwise.core.backup.RestoreDone
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -202,6 +205,14 @@ class BatchWiseApi(private val transport: Transport) {
     /** Runs one of the server's tools (the ones agents use over MCP) and returns its result. */
     suspend fun tool(name: String, arguments: JsonObject): JsonElement =
         send("POST", "/api/tools/${enc(name)}", WebJson.encodeToString(JsonObject.serializer(), arguments), JsonObject.serializer())["result"] ?: JsonNull
+
+    /** The copies the server keeps, newest first. */
+    suspend fun backups(): List<BackupEntry> = get("/api/backups", ListSerializer(BackupEntry.serializer()))
+
+    /** What's in one of them, and what restoring it would do. */
+    suspend fun backupOffer(id: String): BackupOffer = get("/api/backups/${enc(id)}/preview", BackupOffer.serializer())
+
+    suspend fun restoreBackup(id: String): RestoreDone = send("POST", "/api/backups/${enc(id)}/restore", "{}", RestoreDone.serializer())
 
     private suspend fun <T> get(path: String, serializer: KSerializer<T>): T = send("GET", path, null, serializer)
 

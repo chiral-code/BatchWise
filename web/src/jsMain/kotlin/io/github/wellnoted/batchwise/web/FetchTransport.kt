@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.web
 
+import io.github.wellnoted.batchwise.core.backup.BackupOffer
 import kotlinx.browser.window
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.await
@@ -19,17 +20,24 @@ suspend fun uploadRecipePhoto(recipeId: String, file: org.w3c.files.File) = uplo
 /** The same for an inventory item's own photo. */
 suspend fun uploadItemPhoto(itemId: String, file: org.w3c.files.File) = uploadPhoto("/api/inventory/${BatchWiseApi.enc(itemId)}/photo", file)
 
-private suspend fun uploadPhoto(path: String, file: org.w3c.files.File) {
+private suspend fun uploadPhoto(path: String, file: org.w3c.files.File) { upload(path, file, file.type.ifEmpty { "image/jpeg" }, "the photo wasn't saved") }
+
+/** Sends a backup file to the server, which answers what restoring it would do. */
+suspend fun uploadBackup(file: org.w3c.files.File): BackupOffer =
+    WebJson.decodeFromString(BackupOffer.serializer(), upload("/api/backups", file, "application/zip", "the file couldn't be read"))
+
+private suspend fun upload(path: String, file: org.w3c.files.File, type: String, failed: String): String {
     val h = Headers()
-    h.append("Content-Type", file.type.ifEmpty { "image/jpeg" })
+    h.append("Content-Type", type)
     h.append(BatchWiseApi.CSRF_HEADER, "1")
     val response = reach { window.fetch(path, RequestInit(method = "POST", headers = h, body = file, credentials = RequestCredentials.SAME_ORIGIN)).await() }
+    val text = reach { response.text().await() }
     if (!response.ok) {
-        val text = response.text().await()
         val message = runCatching { WebJson.parseToJsonElement(text).jsonObject["error"]!!.jsonPrimitive.content }
-            .getOrDefault("the photo wasn't saved (${response.status})")
+            .getOrDefault("$failed (${response.status})")
         throw ApiException(response.status.toInt(), message)
     }
+    return text
 }
 
 /** Runs a request; no connection, or one dropped halfway, is an [ApiException] like any other refusal, which the screens show. */
