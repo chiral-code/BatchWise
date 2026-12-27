@@ -44,6 +44,11 @@ data class SyncConflict(
     /** "server" means the device's batch was skipped. "device" means it applied over the newer-looking server change. */
     val winner: String,
     val serverEvents: List<String>,
+    /**
+     * For a skipped batch, the server's version of everything it touched, as whole records: the device has
+     * already made the change and has to take all of it back, not just the part that conflicted.
+     */
+    val restore: List<Change> = emptyList(),
 )
 
 @Serializable

@@ -126,10 +126,7 @@ class StoreTest {
         assertTrue(s.avatars().isEmpty())
         val id = s.commit("Plan", listOf(Change.UpsertPlanEntry(entry("2026-10-20"))))!!
         s.markPushed(listOf(id to 7L))
-        assertEquals(
-            setOf("plan:2026-10-20:dinner:ande+thomas", "portion:2026-10-20:dinner:ande+thomas:thomas", "portion:2026-10-20:dinner:ande+thomas:ande"),
-            s.keysForServerSeq(7L),
-        )
+        assertEquals(listOf(id), s.db.appQueries.batchesForServerSeq(7L).executeAsList().map { it.local_id })
     }
 
     @Test

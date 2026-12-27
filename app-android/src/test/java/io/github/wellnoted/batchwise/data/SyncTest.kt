@@ -97,6 +97,27 @@ class SyncTest {
     }
 
     @Test
+    fun aSkippedBatchIsTakenBackWhole() = runBlocking {
+        val (a, syncA) = phone("phone-a")
+        a.commit("Set up", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0)), Change.UpsertRecipe(bowl)))
+        syncA.sync()
+        val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
+        syncB.sync()
+        // Phone A plans two days offline. Later, but synced first, phone B plans one of them differently.
+        a.commit("Plan two days", listOf(Change.UpsertPlanEntry(dinner("2026-10-20")), Change.UpsertPlanEntry(dinner("2026-10-21"))))
+        val other = dinner("2026-10-20").copy(note = "at Mom's")
+        b.commit("Dinner out", listOf(Change.UpsertPlanEntry(other)))
+        syncB.sync()
+        val report = syncA.sync()
+        assertTrue("wasn't applied" in report.conflicts.single(), report.conflicts.toString())
+        // Not only the day that clashed: phone A shows what the server and phone B have.
+        assertEquals(listOf(other), service.snapshot.data.plan)
+        assertEquals(listOf(other), a.planEntries("2026-10-01", "2026-10-31"))
+        syncB.sync()
+        assertEquals(listOf(other), b.planEntries("2026-10-01", "2026-10-31"))
+    }
+
+    @Test
     fun eatenMarksReachTheOtherPhone() = runBlocking {
         val (a, syncA) = phone("phone-a")
         a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))

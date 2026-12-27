@@ -37,6 +37,8 @@ android {
         noCompress += "sqlite"
     }
 
+    sourceSets["test"].kotlin.directories.add("../core/src/propertyTesting/kotlin")
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }

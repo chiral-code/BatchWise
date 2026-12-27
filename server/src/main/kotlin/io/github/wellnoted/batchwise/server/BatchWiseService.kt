@@ -668,7 +668,7 @@ class BatchWiseService(
                 val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
                 val newest = touching.maxByOrNull { it.at }
                 if (newest != null && newest.at > batch.at) {
-                    conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id })
+                    conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id }, restoring(changes, now))
                     return@forEachIndexed
                 }
                 if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
@@ -682,6 +682,19 @@ class BatchWiseService(
             accepted
         }.iterator()
         return SyncPushResult(known.map { it ?: events.next().seq }, conflicts, store.lastSeq)
+    }
+
+    /** Whole records that put everything [changes] touch back to how [now] has it, on a device that made them. */
+    private fun restoring(changes: List<Change>, now: Snapshot): List<Change> {
+        var s = now
+        val back = mutableListOf<List<Change>>()
+        for (c in changes) {
+            // One that can't be made here has nothing to take back here.
+            val next = try { c.inverse(s) to c.apply(s) } catch (_: IllegalArgumentException) { continue }
+            back += next.first
+            s = next.second
+        }
+        return back.asReversed().flatten().flatMap { c -> c.wholeRecords(s).also { s = c.apply(s) } }
     }
 
     /**

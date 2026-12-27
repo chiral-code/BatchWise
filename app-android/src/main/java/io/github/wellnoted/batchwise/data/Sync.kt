@@ -175,10 +175,13 @@ data class SyncReport(
  * batches), then pull events after lastSeq and apply them.
  *
  * The device's own events come back in the feed. They're skipped, since
- * they're already applied here, unless an event pulled earlier in the same
- * pass touched the same records. Then the own event is re-applied so the
- * local result matches the server's order. That saves re-downloading big
- * batches such as an import.
+ * they're already applied here, unless something else from the server was
+ * written over the same records since. Then the own event is re-applied so the
+ * local result matches the server's order. That saves writing big
+ * batches such as an import twice.
+ *
+ * A batch the server skips, because a newer change touched the same thing, is
+ * taken back here with the records the server sends along.
  */
 class SyncClient(
     private val store: Store,
@@ -376,7 +379,7 @@ class SyncClient(
                 if (result != null) {
                     val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
                     val seqs = result.applied.iterator()
-                    store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } })
+                    store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } }, result.conflicts.flatMap { it.restore }, lastSeq!!)
                     result.conflicts.forEach { c ->
                         conflicts += if (c.winner == "server") "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
                         else "“${c.summary}” replaced an older change made elsewhere."
@@ -384,27 +387,23 @@ class SyncClient(
                     pushed += groups.sumOf { it.size }
                 }
             }
-            val touched = hashSetOf<String>()
             while (true) {
                 val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
                 unknownKinds += page.skipped
                 if (page.events.isEmpty()) break
                 store.batched {
                     for (e in page.events) {
-                        val own = if (e.deviceId == deviceId) store.keysForServerSeq(e.seq) else null
-                        if (own != null && own.none(touched::contains)) {
-                            skipped++
-                        } else {
-                            try {
-                                touched += store.applyRemote(e.changes)
+                        try {
+                            if (e.deviceId != deviceId) {
+                                store.applyRemote(e.changes, e.seq)
                                 pulled++
-                            } catch (x: RuntimeException) {
-                                // One event this phone can't apply must not stop every later one from ever arriving.
-                                // Anything else (a full disk, a locked database) stops the sync, to be tried again.
-                                if (x !is IllegalArgumentException && x !is UnsupportedOperationException && x !is NoSuchElementException) throw x
-                                log.warning("Skipped server event ${e.seq} '${e.summary}': $x")
-                                failed += e.summary
-                            }
+                            } else if (store.applyOwn(e.changes, e.seq)) pulled++ else skipped++
+                        } catch (x: RuntimeException) {
+                            // One event this phone can't apply must not stop every later one from ever arriving.
+                            // Anything else (a full disk, a locked database) stops the sync, to be tried again.
+                            if (x !is IllegalArgumentException && x !is UnsupportedOperationException && x !is NoSuchElementException) throw x
+                            log.warning("Skipped server event ${e.seq} '${e.summary}': $x")
+                            failed += e.summary
                         }
                         lastSeq = e.seq
                         store.setMeta(META_LAST_SEQ, e.seq.toString())

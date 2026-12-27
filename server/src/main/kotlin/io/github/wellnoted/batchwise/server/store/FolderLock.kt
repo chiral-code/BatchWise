@@ -18,19 +18,19 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal class FolderLock private constructor(private val file: Path) {
     private val mutex = Mutex()
-    private var channel: FileChannel? = null
     private var unavailable = false
 
     suspend fun <T> withLock(block: () -> T): T = mutex.withLock {
         val held = if (unavailable) null else try {
-            val ch = channel ?: FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE).also { channel = it }
-            ch.lock()
+            FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE).also { ch ->
+                try { ch.lock() } catch (e: IOException) { ch.close(); throw e }
+            }
         } catch (e: IOException) {
             unavailable = true
             System.err.println("Can't lock $file ($e). Stop the server before using the token, pair or oauth commands.")
             null
         }
-        try { block() } finally { held?.release() }
+        try { block() } finally { held?.close() }
     }
 
     companion object {

@@ -65,6 +65,12 @@ pushed batches from the outbox, then **pull**. The device's own events come
 back in the feed and re-apply idempotently, because changes are whole-record
 upserts.
 
+A batch that loses a conflict (`"winner": "server"`) is skipped whole, and the conflict carries `restore`: the
+server's version of every record the batch touched. The device applies it, so it doesn't keep the rest of a batch
+nobody else will ever see. It also notes its own edits that something from the server was written over, and applies
+those again when their events come by. Own events that are exactly what was sent, with nothing written over them,
+are skipped. `HouseholdSimulationTest` checks all this with made-up households, dropped answers and edits mid-sync.
+
 Order on each sync: push the outbox, then pull. Do it on app start, after
 local edits (debounced), and on a periodic WorkManager job.
 

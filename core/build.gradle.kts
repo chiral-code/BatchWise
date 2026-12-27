@@ -19,6 +19,8 @@ kotlin {
         commonMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
         }
+        // Random households and shrinking, used by the phone's tests too.
+        commonTest { kotlin.srcDir("src/propertyTesting/kotlin") }
         commonTest.dependencies {
             implementation(kotlin("test"))
         }

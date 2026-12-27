@@ -357,8 +357,12 @@ SELECT count(*) FROM change_log WHERE pushed = 0;
 markPushed:
 UPDATE change_log SET pushed = 1, server_seq = ? WHERE local_id = ?;
 
-keysForServerSeq:
-SELECT keys FROM change_log WHERE server_seq = ?;
+batchesForServerSeq:
+SELECT local_id, changes_json FROM change_log WHERE server_seq = ? ORDER BY local_id;
+
+-- This device's batches whose event it hasn't come to yet: not pushed, or further on in the feed.
+batchesToCome:
+SELECT local_id, pushed, keys, changes_json FROM change_log WHERE pushed = 0 OR server_seq > ? ORDER BY local_id;
 
 changeLogCount:
 SELECT count(*) FROM change_log;

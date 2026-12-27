@@ -396,20 +396,64 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
      * Applies changes that came from the server (another device, an agent, an
      * approved proposal or a server-side undo). Same path as [commit], but not
      * logged: they aren't this device's edits, so they're neither undone nor pushed.
+     *
+     * [seq] is how far into the server's feed this is. This device's own edits to the same records that come
+     * after it have just been written over. So they are noted, to be applied again when their events come by
+     * ([applyOwn]), and ones still waiting to be pushed are made again at once, so nobody sees them vanish.
+     * Returns the keys of the records it touched.
      */
-    fun applyRemote(changes: List<Change>): Set<String> {
+    fun applyRemote(changes: List<Change>, seq: Long = Long.MAX_VALUE): Set<String> {
         if (changes.isEmpty()) return emptySet()
         return write {
-            val before = narrowSnapshot(changes)
-            var s = before
-            val keys = linkedSetOf<String>()
-            for (c in changes) {
-                keys += c.keys(s)
-                s = c.apply(s)
+            val keys = applyUnlogged(changes)
+            val hit = q.batchesToCome(seq).executeAsList().filter { b -> AppJson.decodeFromString(KEYS, b.keys).any(keys::contains) }
+            if (hit.isEmpty()) return@write keys
+            setOverwritten(overwritten() + hit.map { it.local_id })
+            for (b in hit) if (b.pushed == 0L) for (c in AppJson.decodeFromString(CHANGES, b.changes_json)) {
+                // What it changed may be gone by now. The server will say when the edit gets there.
+                try { applyUnlogged(listOf(c), onlyIfTouching = keys) } catch (_: IllegalArgumentException) {}
             }
-            persist(before, s)
             keys
         }
+    }
+
+    /** Applies [changes] and returns the keys they touched, or does nothing if they touch none of [onlyIfTouching]. */
+    private fun applyUnlogged(changes: List<Change>, onlyIfTouching: Set<String>? = null): Set<String> {
+        val before = narrowSnapshot(changes)
+        var s = before
+        val keys = linkedSetOf<String>()
+        for (c in changes) {
+            keys += c.keys(s)
+            s = c.apply(s)
+        }
+        if (onlyIfTouching != null && keys.none(onlyIfTouching::contains)) return emptySet()
+        persist(before, s)
+        return keys
+    }
+
+    /**
+     * Event [seq] in the server's feed came from this device. The data already has it, so it's skipped, unless
+     * something else was written over it since ([applyRemote]), the server made something else of it than what
+     * was sent, or this device no longer knows it. A remembered match always counts: it fills in every recipe
+     * there is, and this phone may only just have got some.
+     * Returns whether it was applied.
+     */
+    fun applyOwn(changes: List<Change>, seq: Long): Boolean = write {
+        val batches = q.batchesForServerSeq(seq).executeAsList()
+        val ids = batches.map { it.local_id }.toSet()
+        if (ids.isNotEmpty() && ids.none(overwritten()::contains) && changes.none { it is Change.RememberMatch } &&
+            batches.flatMap { AppJson.decodeFromString(CHANGES, it.changes_json) } == changes
+        ) return@write false
+        applyRemote(changes, seq)
+        setOverwritten(overwritten() - ids)
+        true
+    }
+
+    /** Local ids of this device's edits that a change from the server was written over. */
+    private fun overwritten(): Set<Long> = meta(META_OVERWRITTEN)?.let { AppJson.decodeFromString(IDS, it) }?.toSet().orEmpty()
+
+    private fun setOverwritten(ids: Set<Long>) {
+        if (ids.isEmpty()) q.deleteMeta(META_OVERWRITTEN) else q.setMeta(META_OVERWRITTEN, AppJson.encodeToString(IDS, ids.toList()))
     }
 
     /** One logged batch waiting to be pushed. */
@@ -420,12 +464,21 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun outboxSize(): Long = q.unpushedCount().executeAsOne()
 
-    /** Marks batches as pushed. [serverSeq] is null for a batch the server skipped in a conflict. */
-    fun markPushed(results: List<Pair<Long, Long?>>) = write { results.forEach { (localId, seq) -> q.markPushed(seq, localId) } }
-
-    /** The record keys of this device's batch that became server event [seq], or null if it isn't ours. */
-    fun keysForServerSeq(seq: Long): Set<String>? =
-        q.keysForServerSeq(seq).executeAsList().takeIf { it.isNotEmpty() }?.flatMap { AppJson.decodeFromString(KEYS, it) }?.toSet()
+    /**
+     * Marks batches as pushed. The event number is null for a batch the server skipped in a conflict. [restore]
+     * then takes those back here, with the server's records as they were after event [seen], the last one pulled.
+     */
+    fun markPushed(results: List<Pair<Long, Long?>>, restore: List<Change> = emptyList(), seen: Long = Long.MAX_VALUE) = write {
+        results.forEach { (localId, seq) -> q.markPushed(seq, localId) }
+        applyRemote(restore, seen)
+        val skipped = results.mapNotNull { (localId, seq) -> localId.takeIf { seq == null } }
+        if (skipped.isNotEmpty()) {
+            // The records may still hold what the skipped ones did to this phone's other edits. Those edits' own events set them right.
+            val keys = skipped.flatMapTo(hashSetOf()) { id -> AppJson.decodeFromString(KEYS, q.changeEntry(id).executeAsOne().keys) }
+            val others = q.batchesToCome(seen).executeAsList().filter { b -> AppJson.decodeFromString(KEYS, b.keys).any(keys::contains) }
+            setOverwritten(overwritten() + others.map { it.local_id } - skipped.toSet())
+        }
+    }
 
     /** True when there's nothing here yet, so a first sync can simply take the server's state. */
     fun isEmpty(): Boolean = recipeCount() == 0L && q.changeLogCount().executeAsOne() == 0L && household() == null
@@ -781,8 +834,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     companion object {
         private val CHANGES = ListSerializer(Change.serializer())
         private val KEYS = ListSerializer(String.serializer())
+        private val IDS = ListSerializer(Long.serializer())
         private val ADDS = ListSerializer(Double.serializer())
         private const val META_EATEN_SHARED = "eaten_shared"
+        private const val META_OVERWRITTEN = "sync_overwritten"
         private const val META_AVATARS_SHARED = "avatars_shared"
 
         /** Meta key prefixes for server photos: the pointer from the server, and what this phone downloaded. */
