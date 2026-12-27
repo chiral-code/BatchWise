@@ -1,0 +1,110 @@
+name: Release
+
+# Run by hand from the Actions tab, on main. Publishes the version in
+# app-android/build.gradle.kts as a GitHub release, which installed apps then
+# update themselves to.
+#
+# Needs the repository secret BATCHWISE_KEYSTORE_BASE64: the signing keystore of
+# the earlier releases, as base64. Android only installs an update signed with
+# the same key.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+env:
+  # SHA-256 of the certificate the published APKs are signed with.
+  SIGNER_SHA256: 3f346f056ea7114021530410112dbe9d902a5777b999bfdb77ee2713e6a9ec32
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app-android/build.gradle.kts)
+          # The app compares versions number by number, so nothing else will do.
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::versionName '$version' isn't numbers and dots."
+            exit 1
+          fi
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "::error::v$version is already released. Raise versionName and versionCode first."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Test
+        run: ./gradlew :core:jvmTest :app-android:testDebugUnitTest
+
+      # After the tests, so the key is only on disk for the build that signs with it.
+      - name: Put the signing key in place
+        env:
+          KEYSTORE: ${{ secrets.BATCHWISE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::The BATCHWISE_KEYSTORE_BASE64 secret isn't set."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/android"
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/android/debug.keystore"
+          echo "ANDROID_USER_HOME=$RUNNER_TEMP/android" >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        run: |
+          ./gradlew :app-android:assembleDebug
+          cp app-android/build/outputs/apk/debug/app-android-debug.apk "$RUNNER_TEMP/BatchWise-$VERSION.apk"
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/android/debug.keystore"
+
+      - name: Check the APK can update the last release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          signer=$("$tools/apksigner" verify --print-certs "$RUNNER_TEMP/BatchWise-$VERSION.apk" | grep -m1 "certificate SHA-256 digest" | awk '{print $NF}')
+          if [ "$signer" != "$SIGNER_SHA256" ]; then
+            echo "::error::Signed with $signer, not the key of the earlier releases. Check the keystore secret."
+            exit 1
+          fi
+          code() { "$tools/aapt2" dump badging "$1" | sed -n "s/^package:.* versionCode='\([0-9]*\)'.*/\1/p"; }
+          gh release download --pattern '*.apk' --dir "$RUNNER_TEMP/last"
+          new=$(code "$RUNNER_TEMP/BatchWise-$VERSION.apk")
+          old=$(code "$RUNNER_TEMP"/last/*.apk)
+          if [ "$new" -le "$old" ]; then
+            echo "::error::versionCode $new isn't above the last release's $old."
+            exit 1
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="$RUNNER_TEMP/BatchWise-$VERSION.apk"
+          sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Install: download \`BatchWise-$VERSION.apk\` on your phone, open it and allow the install. It installs over the last version and keeps your data. See the [install guide](https://well-noted.github.io/BatchWise/#install).
+
+          The APK is signed with a debug key, so Android will warn that it is from an unknown source.
+
+          SHA-256: \`$sha\`
+          EOF
+          gh release create "v$VERSION" "$apk" --target "$GITHUB_SHA" --title "BatchWise $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --latest

@@ -114,6 +114,13 @@ The app's tests also draw its main screens on an ordinary phone, a narrow phone 
 
 CI ([`android.yml`](.github/workflows/android.yml), [`ci.yml`](.github/workflows/ci.yml)) runs these on every push.
 
+## Releasing
+
+1. Raise `versionCode` and `versionName` in [`app-android/build.gradle.kts`](app-android/build.gradle.kts) and merge to `main`.
+2. In the repository's **Actions** tab, choose **Release**, then **Run workflow**.
+
+The [workflow](.github/workflows/release.yml) tests, builds and publishes the APK, and installed apps update themselves to it. It needs the repository secret `BATCHWISE_KEYSTORE_BASE64`, the signing keystore as base64. It stops if the APK isn't signed with the key of the earlier releases.
+
 ## How it's built
 
 | Module | Contents |
