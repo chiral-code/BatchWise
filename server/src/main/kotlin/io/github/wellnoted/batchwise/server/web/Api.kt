@@ -579,6 +579,11 @@ fun Application.batchWiseModule(
                 service.requireRead(call.principal, Domain.HOUSEHOLD)
                 call.respondJson(HttpStatusCode.OK, service.snapshot.data.household)
             }
+            // Out of the household, and off the meals and drinks still ahead. What they already had stays recorded.
+            delete("/household/people/{id}") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, service.removePerson(call.principal, call.parameters["id"]!!))
+            }
 
             get("/recipes") {
                 service.requireRead(call.principal, Domain.RECIPES)

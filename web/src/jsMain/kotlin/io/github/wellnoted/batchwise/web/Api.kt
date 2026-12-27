@@ -170,6 +170,9 @@ class BatchWiseApi(private val transport: Transport) {
         send("POST", "/api/changes", WebJson.encodeToString(ChangeSetBody.serializer(), ChangeSetBody(summary, changes)), JsonObject.serializer())
     }
 
+    /** Takes someone out of the household. The server takes them off upcoming meals and drinks in the same change. */
+    suspend fun removePerson(id: String) { delete("/api/household/people/${enc(id)}") }
+
     suspend fun devices(): List<DeviceInfo> = get("/api/devices", ListSerializer(DeviceInfo.serializer()))
 
     suspend fun renameDevice(id: String, name: String) {

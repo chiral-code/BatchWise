@@ -213,7 +213,7 @@ class SettingsModel(private val api: BatchWiseApi) {
         return submit(if (d.id == null) "Add ${d.name.trim()}" else "Edit ${d.name.trim()}", d.changes(h))
     }
 
-    suspend fun removePerson(p: Person) = submit("Remove ${p.name}", listOf(Change.DeletePerson(p.id)))
+    suspend fun removePerson(p: Person) = act("Removed ${p.name}") { api.removePerson(p.id) }
 
     // Travel mode (core Trips): a member's own switch, who they travel with, and the guests on the trip.
 

@@ -51,6 +51,23 @@ class SettingsModelTest {
     }
 
     @Test
+    fun removingSomeoneIsTheServersToWorkOutAndARefusalIsSaid() = runTest {
+        val s = server().apply {
+            on("DELETE /api/household/people/thomas", 400, """{"error":"Thomas is the only person in the household. Add someone else first."}""")
+            on("DELETE /api/household/people/thomas", 200, """{"status":"applied","changes":[]}""")
+        }
+        val model = SettingsModel(BatchWiseApi(s))
+        model.load()
+        val thomas = household.person("thomas")!!
+        assertFalse(model.removePerson(thomas))
+        assertEquals("Thomas is the only person in the household. Add someone else first.", model.error)
+        assertTrue(model.removePerson(thomas))
+        assertEquals("Removed Thomas", model.note)
+        assertEquals(null, model.error)
+        assertEquals("GET", s.calls.last().first, "the household is read again")
+    }
+
+    @Test
     fun aPersonSavesAsTheSameChangesThePhoneMakes() = runTest {
         val s = server()
         val model = SettingsModel(BatchWiseApi(s))

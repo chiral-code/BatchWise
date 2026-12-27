@@ -85,6 +85,7 @@ import kotlinx.coroutines.sync.withLock
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.core.state.DrinkChanges
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.store.Proposal
@@ -479,8 +480,8 @@ class BatchWiseService(
 
     /**
      * Refuses a meal that puts someone who is travelling at the same table as someone at home, or on another trip: a
-     * trip plans, shops and cooks apart from the household. A meal already planned that way, and not changed
-     * in who eats it, is left alone, so a trip starting under it breaks nothing.
+     * trip plans, shops and cooks apart from the household. A meal already planned that way, with
+     * nobody added to it, is left alone, so a trip starting under it breaks nothing and people can still be taken off.
      */
     private fun checkTrips(changes: List<Change>) {
         if (changes.none { it is Change.UpsertPlanEntry } || Trips.travelers(snapshot.data.household).isEmpty() && changes.none { it is Change.UpsertPerson }) return
@@ -489,7 +490,7 @@ class BatchWiseService(
             if (c is Change.UpsertPlanEntry) {
                 val ids = c.entry.attendees.map { it.personId }
                 val was = s.data.plan.firstOrNull { it.id == c.entry.id }
-                if (was == null || was.attendees.map { it.personId }.toSet() != ids.toSet()) {
+                if (was == null || !was.attendees.map { it.personId }.containsAll(ids)) {
                     Trips.cannotShare(s.data.household, ids)?.let { throw IllegalArgumentException(it) }
                 }
             }
@@ -1607,6 +1608,16 @@ class BatchWiseService(
         val notes = (if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()) + (if (subtractInventory) picked.notes(to) else emptyList())
         val key = CartPushes.listKey(from, to, scope.tripId)
         return PlanShoppingList(list, problems, notes, s.data.listChecks[key].orEmpty(), s.data.listChecks[CartPushes.putAwayKey(key)].orEmpty())
+    }
+
+    /** Takes someone out of the household and off what's planned from today on, as one change ([PeopleChanges.remove]). */
+    suspend fun removePerson(principal: Principal, personId: String): SubmitResult {
+        val d = snapshot.data
+        val person = d.household.person(personId) ?: throw NotFoundException("person $personId")
+        return submit(principal, "Remove ${person.name}", PeopleChanges.remove(
+            d.household, personId, today(), d.plan, d.drinks,
+            d.eaten.map { it.entryId to it.personId }.toSet(), d.drinkCounts.map { it.drinkId to it.personId }.toSet(),
+        ))
     }
 
     /** Checks items off a shopping list, or unchecks them, for the whole household. */

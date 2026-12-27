@@ -860,7 +860,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Area | Endpoints |
 | --- | --- |
 | Health | `GET /health` |
-| Household | `GET /household` |
+| Household | `GET /household` · `DELETE /household/people/{id}` (household devices: takes someone out of the household and off meals and drinks from today on that they haven't had) |
 | Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
 | Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's export `recipes.json`. One serving defaults to the household members' combined dinner.) |
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
