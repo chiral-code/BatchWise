@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WaterDrop
 import io.github.wellnoted.batchwise.ui.theme.Card
 import androidx.compose.material3.CardDefaults
@@ -114,6 +115,7 @@ enum class SettingsCategory(val route: String, val title: String, val descriptio
     Assistants("settings/assistants", "Assistants", "Which assistant to use, its keys, and approving its changes", Icons.Filled.AutoAwesome, Tint.Purple),
     Display("settings/display", "Display", "Appearance, accessibility and measurements", Icons.Filled.Palette, Tint.Teal),
     Sync("settings/sync", "Sync and history", "Server sync, and every change with undo", Icons.Filled.Sync, Tint.Blue),
+    Updates("settings/updates", "Updates", "New versions of the app", Icons.Filled.SystemUpdate, Tint.Sky),
     Advanced("settings/advanced", "Advanced", "Tools for checking how the app works", Icons.Filled.Build, Tint.Grey),
 }
 
@@ -273,7 +275,7 @@ fun SettingsScreen(onBack: () -> Unit, go: SettingsNav) {
         val groups = listOf(
             listOf(SettingsCategory.Household, SettingsCategory.Recipes),
             listOf(SettingsCategory.Assistants, SettingsCategory.Sync),
-            listOf(SettingsCategory.Display) + if (hasDebug) listOf(SettingsCategory.Advanced) else emptyList(),
+            listOf(SettingsCategory.Display, SettingsCategory.Updates) + if (hasDebug) listOf(SettingsCategory.Advanced) else emptyList(),
         )
         groups.forEach { cats ->
             item {
