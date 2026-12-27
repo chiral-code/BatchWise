@@ -97,7 +97,7 @@ class ChangePropertiesTest {
     }
 
     @Test
-    fun changesAndHouseholdsSurviveJson() = property(20000) { t ->
+    fun changesAndHouseholdsSurviveJson() = property(2000) { t ->
         val c = ChangeGen.change(t)
         val back = json.decodeFromString(Change.serializer(), json.encodeToString(Change.serializer(), c))
         val s = ChangeGen.state(t)

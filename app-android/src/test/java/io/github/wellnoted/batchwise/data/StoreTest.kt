@@ -41,7 +41,7 @@ class StoreTest {
         val raw = s.db.appQueries.changeEntry(id).executeAsOne()
         assertTrue(raw.changes_json.contains("\"kind\":\"upsert_plan_entry\""), raw.changes_json)
         assertTrue(raw.inverse_json.contains("\"kind\":\"delete_plan_entry\""), raw.inverse_json)
-        assertEquals("[\"plan:2026-10-20:dinner:ande+thomas\"]", raw.keys)
+        assertEquals("""["plan:2026-10-20:dinner:ande+thomas","portion:2026-10-20:dinner:ande+thomas:thomas","portion:2026-10-20:dinner:ande+thomas:ande"]""", raw.keys)
     }
 
     @Test
@@ -126,7 +126,10 @@ class StoreTest {
         assertTrue(s.avatars().isEmpty())
         val id = s.commit("Plan", listOf(Change.UpsertPlanEntry(entry("2026-10-20"))))!!
         s.markPushed(listOf(id to 7L))
-        assertEquals(setOf("plan:2026-10-20:dinner:ande+thomas"), s.keysForServerSeq(7L))
+        assertEquals(
+            setOf("plan:2026-10-20:dinner:ande+thomas", "portion:2026-10-20:dinner:ande+thomas:thomas", "portion:2026-10-20:dinner:ande+thomas:ande"),
+            s.keysForServerSeq(7L),
+        )
     }
 
     @Test
