@@ -1181,14 +1181,14 @@ object BatchWiseMcp {
                     "files that are missing, over the photo limit or not JPEG, PNG or WebP. With dry_run=false the photos are stored and every recipe gets its pointer in one change set. Only when the user asks.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
-                    prop("source_dir", "string", "Folder holding the export's images (default: import-images inside the server's data directory)")
+                    prop("source_dir", "string", "Folder holding the export's images inside the server's data directory, e.g. my-export (default: import-images)")
                     prop("dry_run", "boolean", "Report only (default true)")
                     prop("limit", "number", "Most recipes to look at in this run (default 5000)")
                 },
             ) { a ->
                 val store = images ?: throw ToolInputException("this server has no photo storage")
                 val dry = a.bool("dry_run") != false
-                val dir = a.strOrNull("source_dir")?.let { java.nio.file.Paths.get(it) } ?: importImages
+                val dir = a.strOrNull("source_dir")?.let { PhotoBackfill.folder(importImages.parent, it) } ?: importImages
                 val report = PhotoBackfill.run(
                     service.snapshot.library.recipes, service.snapshot.data.recipeImages, dir, fetcher, store,
                     apply = !dry, limit = (a.int("limit") ?: 5000).coerceIn(1, 20_000),
@@ -2390,8 +2390,8 @@ object BatchWiseMcp {
                     val listedArea = area?.takeIf { a -> StorageAreas.list(snap.data.household).any { it.id == a.id } }
                     Purchase(
                         name = o.strOrNull("name") ?: "", foodId = o.strOrNull("food_id"), barcode = o.strOrNull("barcode"),
-                        quantity = o.num("count")?.takeIf { it > 0 }?.let { Quantity(it, unit) } ?: o.strOrNull("unit")?.let { Quantity(1.0, unit) },
-                        unitSize = o.num("unit_size")?.takeIf { it > 0 }?.let { Quantity(it, o.strOrNull("unit_size_unit")?.let(::unit) ?: MeasureUnit.G) },
+                        quantity = o.num("count")?.also { if (it <= 0) throw ToolInputException("count is more than 0; leave out items that weren't bought") }?.let { Quantity(it, unit) } ?: o.strOrNull("unit")?.let { Quantity(1.0, unit) },
+                        unitSize = o.num("unit_size")?.also { if (it <= 0) throw ToolInputException("unit_size is more than 0; leave it out if you don't know it") }?.let { Quantity(it, o.strOrNull("unit_size_unit")?.let(::unit) ?: MeasureUnit.G) },
                         location = area?.type ?: namedLocation, areaId = listedArea?.id, expires = o.strOrNull("expires"), note = o.strOrNull("note"),
                     )
                 }

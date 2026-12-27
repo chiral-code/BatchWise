@@ -51,6 +51,21 @@ internal object PhotoBackfill {
         return null
     }
 
+    /**
+     * The folder an assistant named, which has to be inside [dataDir], also after following links. The
+     * refusal is the same whether or not the folder exists, so it can't be used to look around the disk.
+     */
+    fun folder(dataDir: Path, named: String): Path {
+        val refusal = ToolInputException("source_dir is a folder inside the server's data directory; copy the export there first")
+        val root = dataDir.toAbsolutePath().normalize()
+        val dir = try { root.resolve(named).normalize() } catch (_: java.nio.file.InvalidPathException) { throw refusal }
+        if (!dir.startsWith(root)) throw refusal
+        // Not there yet: reported as missing, like the default folder.
+        val real = runCatching { dir.toRealPath() }.getOrNull() ?: return dir
+        if (!real.startsWith(root.toRealPath())) throw refusal
+        return dir
+    }
+
     suspend fun run(
         recipes: List<Recipe>, existing: Map<String, String>, sourceDir: Path, fetcher: PageFetcher, store: ImageStore,
         apply: Boolean, limit: Int,

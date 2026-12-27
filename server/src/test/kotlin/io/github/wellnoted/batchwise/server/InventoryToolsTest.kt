@@ -255,6 +255,12 @@ class InventoryToolsTest {
             assertEquals("Seasoned Black Beans", found["product"]!!.jsonObject.str("name"))
             assertEquals("Testbrand", found["product"]!!.jsonObject.str("brand"))
 
+            // A count that makes no sense is refused, not read as one.
+            for (item in listOf(""""count":0""", """"count":-2""", """"unit_size":0""")) {
+                val r = call("add_purchase", """{"items":[{"name":"Eggs",$item}]}""")
+                assertTrue(r.isError && "more than 0" in r.text, r.text)
+            }
+
             // Scanning it makes a household food and an item one can in size; scanning again adds a can.
             val bought = call("add_purchase", """{"items":[{"barcode":"0012345678905"},{"name":"Spinach"},{"name":"Brown rice","count":2,"unit_size":2,"unit_size_unit":"lb"}]}""")
             assertTrue(!bought.isError, bought.text)

@@ -99,6 +99,26 @@ class PhotoBackfillTest {
     }
 
     @Test
+    fun onlyFoldersInTheDataDirectoryAreLookedAt() {
+        val h = harness()
+        val outside = Files.createTempDirectory("bw-outside")
+        Files.createSymbolicLink(h.dir.resolve("link"), outside)
+        h.run { call, _, _ ->
+            // The same answer whether the folder exists or not.
+            val refusals = listOf(outside.toString(), "/no/such/folder", "../..", "link", "import-images/../../x").map { dir ->
+                call("backfill_recipe_photos", """{"source_dir":"$dir"}""").also { assertTrue(it.isError, dir) }.text
+            }
+            assertEquals(1, refusals.distinct().size, "$refusals")
+            for (dir in listOf("import-images", h.dir.resolve("import-images").toString())) {
+                val r = call("backfill_recipe_photos", """{"source_dir":"$dir"}""")
+                assertFalse(r.isError, r.text)
+                assertEquals(3, r.obj["counts"]!!.jsonObject["would_store"]!!.jsonPrimitive.int)
+            }
+            assertFalse(call("backfill_recipe_photos", """{"source_dir":"later"}""").obj["sourceDirExists"]!!.jsonPrimitive.boolean)
+        }
+    }
+
+    @Test
     fun theLimitLeavesTheRestForTheNextRun() {
         val h = harness()
         h.run { call, _, _ ->
