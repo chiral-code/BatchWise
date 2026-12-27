@@ -72,10 +72,19 @@ sealed interface MealSource {
     @SerialName("recipe")
     data class FromRecipe(val recipeId: String) : MealSource
 
-    /** A container already in the fridge or freezer. */
+    /**
+     * A container already in the fridge or freezer. [recipeId] is the recipe it was cooked from, kept with the meal
+     * because the container goes once it's emptied. Null for a container that isn't from a recipe, and for meals
+     * planned before it was kept. Left out of the JSON while null, so older apps see no change.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("leftover")
-    data class Leftover(val inventoryItemId: String) : MealSource
+    data class Leftover(
+        val inventoryItemId: String,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val recipeId: String? = null,
+    ) : MealSource
 
     /** Eating out, or anything not cooked from a recipe. */
     @Serializable

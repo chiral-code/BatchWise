@@ -121,7 +121,7 @@ data class PlannedLeftover(
     val name: String,
     val recipeId: String? = null,
 ) {
-    fun entry() = PlanEntry(PlanEntry.idFor(date, occasionId, people), date, occasionId, MealSource.Leftover(inventoryItemId), people.map { Attendee(it) })
+    fun entry() = PlanEntry(PlanEntry.idFor(date, occasionId, people), date, occasionId, MealSource.Leftover(inventoryItemId, recipeId), people.map { Attendee(it) })
 }
 
 @Serializable

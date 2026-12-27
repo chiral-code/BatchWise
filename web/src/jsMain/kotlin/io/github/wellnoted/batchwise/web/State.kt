@@ -173,7 +173,7 @@ class OverviewModel(private val api: BatchWiseApi, private val tripFor: (Househo
         val title = when (val s = e.source) {
             is MealSource.FromRecipe -> titles.getOrPut(s.recipeId) { runCatching { api.recipe(s.recipeId).title }.getOrDefault("A recipe") }
             is MealSource.External -> s.name
-            is MealSource.Leftover -> "Leftovers"
+            is MealSource.Leftover -> s.recipeId?.let { id -> titles[id] ?: runCatching { api.recipe(id).title }.getOrNull()?.also { titles[id] = it } } ?: "Leftovers"
             else -> "Skipped"
         }
         val names = e.attendees.mapNotNull { a -> household.people.firstOrNull { it.id == a.personId }?.name }

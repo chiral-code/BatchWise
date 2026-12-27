@@ -25,7 +25,7 @@ object MealsExportFiles {
         val inventory = store.inventory().associateBy { it.id }
         return MealsCsv.build(
             h, plan, scope, from, to, calc, store::recipe, system, eaten,
-            leftoverName = { id -> inventory[id]?.name },
+            leftoverName = { id -> inventory[id]?.name }, leftoverRecipe = { id -> inventory[id]?.recipeId },
         )
     }
 

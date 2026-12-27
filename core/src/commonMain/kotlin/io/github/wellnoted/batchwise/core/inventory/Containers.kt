@@ -202,8 +202,7 @@ object Containers {
             keep.id, parts,
         )
         val gone = items.filter { it.id != keep.id }.map { it.id }.toSet()
-        val retarget = plan.filter { (it.source as? MealSource.Leftover)?.inventoryItemId in gone }
-            .map { Change.UpsertPlanEntry(it.copy(source = MealSource.Leftover(keep.id))) }
+        val retarget = plan.mapNotNull { e -> (e.source as? MealSource.Leftover)?.takeIf { it.inventoryItemId in gone }?.let { Change.UpsertPlanEntry(e.copy(source = it.copy(inventoryItemId = keep.id))) } }
         return listOf<Change>(Change.UpsertInventoryItem(merged)) + gone.map { Change.DeleteInventoryItem(it) } + retarget
     }
 

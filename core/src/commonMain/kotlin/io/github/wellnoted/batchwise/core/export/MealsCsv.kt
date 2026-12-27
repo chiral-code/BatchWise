@@ -79,7 +79,8 @@ object MealsCsv {
         system: UnitSystem = UnitSystem.US,
         eaten: Map<String, Set<String>> = emptyMap(),
         leftoverName: (String) -> String? = { null },
-    ): MealsExport = fromData(MealsData.collect(household, plan, scope, from, to, calc, recipe, system, eaten, leftoverName))
+        leftoverRecipe: (String) -> String? = { null },
+    ): MealsExport = fromData(MealsData.collect(household, plan, scope, from, to, calc, recipe, system, eaten, leftoverName, leftoverRecipe))
 
     fun fromData(d: MealsData): MealsExport {
         val meals = StringBuilder(BOM).row(MEALS_HEADER)
