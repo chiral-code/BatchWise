@@ -138,6 +138,9 @@ class PlanModel(private val api: BatchWiseApi, today: String, private val trip: 
     var busy by mutableStateOf(false)
         private set
 
+    /** What was just done to the plan, with its Undo. */
+    val last = LastAction(api)
+
     val selectedDay: PlanDayView? get() = week?.days?.firstOrNull { it.date == selected }
 
     suspend fun load() {
@@ -166,11 +169,19 @@ class PlanModel(private val api: BatchWiseApi, today: String, private val trip: 
         }
     }
 
-    /** Runs a tool that changes the plan, then reloads. Returns false (with [error] set) when it was refused. */
-    suspend fun change(tool: String, args: JsonObject): Boolean {
+    /** Runs a tool that changes the plan, then reloads. [done] says what it did, with an Undo. Returns false (with [error] set) when it was refused. */
+    suspend fun change(tool: String, args: JsonObject, done: String? = null): Boolean = write {
+        val answer = api.tool(tool, args)
+        if (done != null) last.show(done, listOf(answer)) else last.clear()
+    }
+
+    /** Takes back what the note says was done. */
+    suspend fun undo() = write { last.undo() }
+
+    private suspend fun write(block: suspend () -> Unit): Boolean {
         busy = true
         return try {
-            api.tool(tool, args)
+            block()
             error = null
             load()
             true
@@ -186,24 +197,24 @@ class PlanModel(private val api: BatchWiseApi, today: String, private val trip: 
     }
 
     suspend fun addRecipe(date: String, occasion: String, people: List<String>, recipeId: String) =
-        change("set_meal", buildJsonObject { put("date", date); put("occasion", occasion); strings("people", people); put("recipe_id", recipeId) })
+        change("set_meal", buildJsonObject { put("date", date); put("occasion", occasion); strings("people", people); put("recipe_id", recipeId) }, "Meal added")
 
     suspend fun addOutside(date: String, occasion: String, people: List<String>, name: String, kcal: Double?) =
         change("set_meal", buildJsonObject {
             put("date", date); put("occasion", occasion); strings("people", people); put("external_name", name)
             kcal?.let { put("kcal", it) }
-        })
+        }, "Added $name")
 
     suspend fun move(entryId: String, occasion: String, date: String) =
-        change("move_meal", buildJsonObject { put("entry_id", entryId); put("occasion", occasion); put("date", date) })
+        change("move_meal", buildJsonObject { put("entry_id", entryId); put("occasion", occasion); put("date", date) }, "Meal moved")
 
-    suspend fun remove(entryId: String) = change("remove_meal", buildJsonObject { put("entry_id", entryId) })
+    suspend fun remove(entryId: String, title: String = "the meal") = change("remove_meal", buildJsonObject { put("entry_id", entryId) }, "Removed $title")
 
     /**
      * Records that a planned meal was cooked: its ingredients come out of the kitchen and portions for
      * later days are boxed as leftovers (frozen when they'd outlast the fridge), as on the phone.
      */
-    suspend fun cooked(entryId: String) = change("record_cooking", buildJsonObject { strings("entry_ids", listOf(entryId)) })
+    suspend fun cooked(entryId: String) = change("record_cooking", buildJsonObject { strings("entry_ids", listOf(entryId)) }, "Marked as cooked")
 
     suspend fun eaten(entryId: String, personId: String, on: Boolean) =
         change("mark_eaten", buildJsonObject { put("entry_id", entryId); strings("people", listOf(personId)); put("eaten", on) })
@@ -214,7 +225,7 @@ class PlanModel(private val api: BatchWiseApi, today: String, private val trip: 
             put("entry_id", entryId); put("person", personId)
             scale?.let { put("scale", it) }
             share?.let { put("share", it) }
-        })
+        }, "Portion changed")
 
     suspend fun search(query: String): List<DishSummary> = try {
         val r = api.tool("search_recipes", buildJsonObject { put("query", query); put("limit", 30) })
@@ -237,7 +248,12 @@ class PlanModel(private val api: BatchWiseApi, today: String, private val trip: 
 
     suspend fun createPlan(request: JsonObject): PlanPreview? = try {
         val r = api.tool("create_plan", request)
-        WebJson.decodeFromJsonElement(PlanPreview.serializer(), r).also { if (it.status != "preview") load() }
+        WebJson.decodeFromJsonElement(PlanPreview.serializer(), r).also {
+            if (it.status != "preview") {
+                last.show("Planned ${it.entries} meal${if (it.entries == 1) "" else "s"}", listOf(r))
+                load()
+            }
+        }
     } catch (e: ApiException) {
         if (e.status == 401) throw e
         error = e.message
@@ -247,7 +263,7 @@ class PlanModel(private val api: BatchWiseApi, today: String, private val trip: 
     /** Puts [recipeId] on every day of an applied chunk. */
     suspend fun swapChunk(chunk: PlanChunk, recipeId: String) = change("swap_plan_chunk", buildJsonObject {
         strings("days", chunk.days); put("occasion", chunk.occasion); strings("people", chunk.people); put("recipe_id", recipeId)
-    })
+    }, "Recipe swapped")
 
     /** Whether a change to [keys] (from the live feed) touches what's on screen. */
     fun touchedBy(keys: List<String>, truncated: Boolean): Boolean =

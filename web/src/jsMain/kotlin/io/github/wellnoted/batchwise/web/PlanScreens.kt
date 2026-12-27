@@ -85,6 +85,7 @@ fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, 
             Button(attrs = { classes("btn", "text"); onClick { model.error = null } }) { Text("Dismiss") }
         }
     }
+    ActionBanner(model.last, model.busy) { model.undo() }
     val week = model.week
     if (week == null) {
         P(attrs = { classes("muted") }) { Text("Loading…") }
@@ -255,7 +256,7 @@ private fun MealCard(model: PlanModel, m: MealView, names: Map<String, String>, 
             Div(attrs = { classes("grow") }) {
                 P { Text(m.title) }
                 P(attrs = { classes("small", "muted") }) {
-                    Text(listOfNotNull(m.cookedOn?.let { "cooked $it" }, m.note, m.kcal?.let { "about ${kcal(it)} kcal each" }).joinToString(" · "))
+                    Text(listOfNotNull("leftovers".takeIf { m.kind == "leftover" && m.title != "Leftovers" }, m.cookedOn?.let { "cooked $it" }, m.note, m.kcal?.let { "about ${kcal(it)} kcal each" }).joinToString(" · "))
                 }
             }
             if (m.kind == "recipe" && m.cookedOn == null) {
@@ -263,7 +264,7 @@ private fun MealCard(model: PlanModel, m: MealView, names: Map<String, String>, 
             }
             Button(attrs = { classes("btn", "text"); onClick { onMove() } }) { Text("Move") }
             if (confirmRemove) {
-                Button(attrs = { classes("btn", "danger"); onClick { scope.launch { model.remove(m.entryId) } } }) { Text("Remove") }
+                Button(attrs = { classes("btn", "danger"); onClick { scope.launch { model.remove(m.entryId, m.title) } } }) { Text("Remove") }
                 Button(attrs = { classes("btn", "text"); onClick { confirmRemove = false } }) { Text("Keep") }
             } else {
                 Button(attrs = { classes("btn", "text"); onClick { confirmRemove = true } }) { Text("Remove") }

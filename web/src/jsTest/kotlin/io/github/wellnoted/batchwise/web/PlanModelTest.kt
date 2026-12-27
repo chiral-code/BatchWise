@@ -69,6 +69,26 @@ class PlanModelTest {
     }
 
     @Test
+    fun aRemovedMealCanBePutBack() = runTest {
+        val server = Server().apply {
+            answers["POST /api/tools/remove_meal"] = HttpResult(200, """{"result":{"status":"applied","changes":[],"auditId":"ev7"}}""")
+            answers["POST /api/tools/mark_eaten"] = HttpResult(200, """{"result":{"status":"applied","changes":[],"auditId":"ev8"}}""")
+            answers["POST /api/audit/ev7/undo"] = HttpResult(200, """{"status":"applied","changes":[],"auditId":"ev9"}""")
+            answers["GET /api/days"] = HttpResult(200, week())
+        }
+        val model = PlanModel(BatchWiseApi(server), "2026-11-01")
+        assertTrue(model.remove("e1", "Chicken Rice Bowl"))
+        assertEquals("Removed Chicken Rice Bowl", model.last.note)
+        assertTrue(model.undo())
+        assertEquals(listOf("/api/tools/remove_meal", "/api/audit/ev7/undo"), server.calls.filter { it.method == "POST" }.map { it.path })
+
+        // Ticking a meal eaten has its own way back, and mustn't leave an older Undo standing.
+        model.remove("e1", "Chicken Rice Bowl")
+        model.eaten("e2", "thomas", true)
+        assertFalse(model.last.canUndo)
+    }
+
+    @Test
     fun aRefusedChangeShowsWhy() = runTest {
         val server = Server().apply { answers["POST /api/tools/move_meal"] = HttpResult(400, """{"error":"Drinks can't be moved this way"}""") }
         val model = PlanModel(BatchWiseApi(server), "2026-11-01")

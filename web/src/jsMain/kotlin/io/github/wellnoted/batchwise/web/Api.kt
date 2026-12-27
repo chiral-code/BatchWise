@@ -138,18 +138,13 @@ class BatchWiseApi(private val transport: Transport) {
 
     suspend fun processes(): List<ProcessView> = get("/api/processes", ListSerializer(ProcessView.serializer()))
 
-    suspend fun purchases(items: List<io.github.wellnoted.batchwise.core.inventory.Purchase>) {
-        send("POST", "/api/inventory/purchases", WebJson.encodeToString(PurchasesBody.serializer(), PurchasesBody(items)), JsonObject.serializer())
-    }
+    suspend fun purchases(items: List<io.github.wellnoted.batchwise.core.inventory.Purchase>): JsonElement =
+        send("POST", "/api/inventory/purchases", WebJson.encodeToString(PurchasesBody.serializer(), PurchasesBody(items)), JsonElement.serializer())
 
-    /** A write whose answer is a submit result the caller doesn't need. */
-    suspend fun post(path: String, body: String) {
-        send("POST", path, body, kotlinx.serialization.json.JsonElement.serializer())
-    }
+    /** A write. Its answer says what it became in the history, for Undo ([LastAction]). */
+    suspend fun post(path: String, body: String): JsonElement = send("POST", path, body, JsonElement.serializer())
 
-    suspend fun delete(path: String) {
-        send("DELETE", path, null, kotlinx.serialization.json.JsonElement.serializer())
-    }
+    suspend fun delete(path: String): JsonElement = send("DELETE", path, null, JsonElement.serializer())
 
     suspend fun removeRecipePhoto(id: String) {
         send("DELETE", "/api/recipes/${enc(id)}/photo", null, JsonObject.serializer())

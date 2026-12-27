@@ -80,12 +80,16 @@ class ShoppingModelTest {
         assertNull(extra["note"], "an empty note isn't sent")
 
         model.toggle("spinach"); model.toggle("beans"); model.toggle("salt")
+        s.answers["POST /api/inventory/purchases"] = HttpResult(200, """{"status":"applied","changes":[],"auditId":"bought"}""")
         assertTrue(model.putAwayChecked())
         val bought = Json.parseToJsonElement(s.calls.last { it.second == "/api/inventory/purchases" }.third!!).jsonObject["items"]!!.jsonArray
         assertEquals(listOf("Spinach", "Black beans"), bought.map { it.jsonObject["name"]!!.jsonPrimitive.content })
         assertEquals(listOf("300 G", "2 CAN"), bought.map { b -> b.jsonObject["quantity"]!!.jsonObject.let { "${it["amount"]!!.jsonPrimitive.double.toInt()} ${it["unit"]!!.jsonPrimitive.content}" } }, "in the amounts bought")
         assertTrue(model.checked.isEmpty(), "put-away lines are unchecked")
         assertFalse(model.putAwayChecked(), "nothing checked, nothing to do")
+        model.undo()
+        assertTrue(s.calls.any { it.second == "/api/audit/bought/undo" })
+        assertEquals(setOf("spinach", "beans", "salt"), model.checked, "and checked off again, since they're still in the bags")
     }
 
     @Test

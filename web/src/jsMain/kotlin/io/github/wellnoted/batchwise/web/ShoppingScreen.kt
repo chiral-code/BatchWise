@@ -38,7 +38,6 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
     val storeNames = household.stores.associate { it.id to it.name }
     val providers = household.stores.mapNotNull { it.cartProviderId }.toSet()
     LoadEffect(Unit) { model.load() }
-    LoadEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
 
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
@@ -62,7 +61,7 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
             Button(attrs = { classes("btn", "text"); onClick { model.clearChecks() } }) { Text("Uncheck all") }
         }
     }
-    model.note?.let { Div(attrs = { classes("banner") }) { Text(it) } }
+    ActionBanner(model.last, model.busy) { model.undo() }
     model.error?.let { msg ->
         Div(attrs = { classes("banner", "error", "row") }) {
             Span(attrs = { classes("grow") }) { Text(msg) }

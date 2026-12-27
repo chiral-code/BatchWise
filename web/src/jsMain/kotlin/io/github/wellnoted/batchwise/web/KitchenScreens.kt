@@ -36,7 +36,6 @@ fun KitchenScreen(model: KitchenModel, router: Router) {
     var puttingAway by remember { mutableStateOf(false) }
     var addingArea by remember { mutableStateOf(false) }
     LoadEffect(Unit) { model.load() }
-    LoadEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
 
     Div(attrs = { classes("page-head") }) {
         H1(attrs = { classes("grow") }) { Text("Kitchen") }
@@ -48,7 +47,7 @@ fun KitchenScreen(model: KitchenModel, router: Router) {
             Button(attrs = { classes("chip"); if (model.view == v) classes("on"); onClick { scope.launch { model.show(v) } } }) { Text(v.label) }
         }
     }
-    model.note?.let { Div(attrs = { classes("banner") }) { Text(it) } }
+    ActionBanner(model.last, model.busy) { model.undo() }
     model.error?.let { msg ->
         Div(attrs = { classes("banner", "error", "row") }) {
             Span(attrs = { classes("grow") }) { Text(msg) }
@@ -204,6 +203,7 @@ private fun BatchList(model: KitchenModel) {
     if (list.isEmpty()) { P(attrs = { classes("muted") }) { Text("Nothing's being made right now. Start ferments and other batches on the phone for now.") }; return }
     Div(attrs = { classes("grid") }) {
         list.forEach { p ->
+            var discarding by remember(p.itemId) { mutableStateOf(false) }
             Div(attrs = { classes("card", "stack") }) {
                 H3 { Text(p.name) }
                 P(attrs = { classes("small") }) { Text("${p.stage} · stage ${p.stageIndex + 1} of ${p.stages} · day ${p.day} of ${p.minDays}${p.maxDays?.let { "–$it" } ?: ""}") }
@@ -212,10 +212,15 @@ private fun BatchList(model: KitchenModel) {
                     p.readyToMoveOn -> P(attrs = { classes("small") }) { Text("Ready for the next stage") }
                     p.pastLongest -> P(attrs = { classes("small", "error") }) { Text("Past its longest time") }
                 }
-                Div(attrs = { classes("row") }) {
+                // The phone's question, before a batch weeks in the making goes on one click.
+                if (discarding) Div(attrs = { classes("row") }) {
+                    P(attrs = { classes("grow") }) { Text("Discard ${p.name}?") }
+                    Button(attrs = { classes("btn", "danger"); if (model.busy) disabled(); onClick { discarding = false; scope.launch { model.process(p, "discard") } } }) { Text("Discard") }
+                    Button(attrs = { classes("btn", "text"); onClick { discarding = false } }) { Text("Keep it") }
+                } else Div(attrs = { classes("row") }) {
                     p.nextStage?.let { next -> Button(attrs = { classes("btn", "tonal"); if (model.busy) disabled(); onClick { scope.launch { model.process(p, "advance") } } }) { Text("On to $next") } }
                     if (p.nextStage == null) Button(attrs = { classes("btn", "tonal"); if (model.busy) disabled(); onClick { scope.launch { model.process(p, "finish") } } }) { Text("Finish") }
-                    Button(attrs = { classes("btn", "text"); if (model.busy) disabled(); onClick { scope.launch { model.process(p, "discard") } } }) { Text("Discard") }
+                    Button(attrs = { classes("btn", "text"); if (model.busy) disabled(); onClick { discarding = true } }) { Text("Discard") }
                 }
             }
         }
