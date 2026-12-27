@@ -101,7 +101,10 @@ import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.Cook
 import io.github.wellnoted.batchwise.data.Store
+import io.github.wellnoted.batchwise.core.cooking.CookingAudience
 import io.github.wellnoted.batchwise.core.cooking.FinishFlow
+import io.github.wellnoted.batchwise.core.household.RecipeWeek
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,13 +125,13 @@ data class DetailArgs(
 )
 
 /** One person's share of this recipe across the week. */
-private class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList(), val shownDate: String? = null)
+internal class PersonWeek(val personId: String, val days: List<String>, val containers: Int, val portion: AttendeePortion?, val parts: List<PersonPortions> = emptyList(), val shownDate: String? = null)
 
 private fun recipeOnScreen(m: DetailModel, args: DetailArgs) = io.github.wellnoted.batchwise.agent.OnScreen.Recipe(
     m.recipe.id, m.recipe.title, m.versions[m.recipe.id], m.entry?.date ?: args.date, m.entry?.occasionId ?: args.occasionId, m.entry?.id,
 )
 
-private class DetailModel(
+internal class DetailModel(
     val recipe: Recipe,
     val household: Household,
     val imagePath: String?,
@@ -143,6 +146,10 @@ private class DetailModel(
     val monday: LocalDate,
     /** Members who eat this recipe this week, or everyone with one portion each when it isn't planned. */
     val week: List<PersonWeek>,
+    /** What one cook makes: everyone's portions for the whole batch, which may run past the week. */
+    val cooking: List<PersonWeek>,
+    /** The days [cooking] is for, when it's planned. */
+    val cookingFor: List<String>,
     val planned: Boolean,
     /** The occasions it's planned at this week. */
     val plannedAt: Set<String>,
@@ -172,7 +179,7 @@ private class DetailModel(
 
 
 /** With [asked], [occasionId] was asked for rather than only being where a recipe with no meal starts. */
-private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String, asked: Boolean): DetailModel? {
+internal fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String, asked: Boolean): DetailModel? {
     val recipe = store.recipe(args.recipeId) ?: return null
     val household = store.household() ?: Household()
     val entry = args.entryId?.let { id -> store.planEntries(args.date ?: date, args.date ?: date).firstOrNull { it.id == id } }
@@ -182,7 +189,10 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val resolved = ResolvedRecipe.resolve(recipe, catalog)
     val monday = Dates.monday(Dates.parse(date))
     // The week around the meal, so a meal's share of its occasion is worked out here as it is elsewhere.
-    val around = store.scopedPlanEntries(monday.toString(), monday.plusDays(6).toString())
+    // Read far enough each way to see all of a batch that starts or ends in another week.
+    val sunday = monday.plusDays(6).toString()
+    val today = Dates.today().toString()
+    val around = CookDays.window(minOf(monday.toString(), today), maxOf(sunday, Dates.today().plusDays(60).toString())).let { (a, b) -> store.scopedPlanEntries(a, b) }
     // Portions on the plate follow calorie balancing for those who have it on; a batch is sized at the normal targets.
     val calc = io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around)
     val batchCalc = io.github.wellnoted.batchwise.core.household.PlanCalculator(household, store::recipe, catalog, plan = around)
@@ -192,13 +202,13 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val drink = category == MealCategory.DRINK
     val portionable = PortionSolver.chooseBasis(resolved) != null && !drink
     val planned = around
-        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == recipe.id }
+        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == recipe.id && it.date in monday.toString()..sunday }
     // The meal it was opened from is sized as it is on the plan. Anything else is one portion at the occasion shown,
     // without this recipe's own meals there: they'd each take a part of the target from the other.
     val preview = if (!portionable) null
     else if (entry != null) runCatching { calc.portions(entry, problems) }.getOrNull()
     else runCatching {
-        io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around - planned.toSet())
+        io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around.filter { (it.source as? MealSource.FromRecipe)?.recipeId != recipe.id })
             .portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), party.map { Attendee(it.id) }), problems)
     }.getOrNull()
     val fresh = recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
@@ -214,6 +224,13 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     } else {
         io.github.wellnoted.batchwise.core.household.RecipeWeek.unplanned(preview?.portions.orEmpty()).map { PersonWeek(it.personId, it.days, 1, it.shown, it.parts) }
     }
+    // The batch the viewed meal is from, else the next one to cook. A meal that's past or cooked has its own week's amounts.
+    val cook = if (drink || recipe.prep.onTheDay) emptyList() else CookingAudience.meals(recipe.id, around, today, store::recipe, on = entry?.date)
+        .takeIf { ms -> entry == null || ms.any { it.id == entry.id } }.orEmpty()
+    val cooking = if (cook.isEmpty()) week else RecipeWeek.of(cook, RecipeWeek.eating(party.map { it.id }, cook), viewed, false, calc, batchCalc, portionable).map { w ->
+        val servings = w.entries.sumOf { e -> e.attendees.first { it.personId == w.personId }.servings }
+        PersonWeek(w.personId, w.days, servings.roundToInt().coerceAtLeast(1), w.shown, w.parts)
+    }
     // Planned this week and opened from the library: the nutrients are the planned portions', the same as the calories at the top.
     val ofWeek = if (entry == null && !asked && planned.isNotEmpty()) week.mapNotNull { it.portion } else emptyList()
     val portions = if (ofWeek.isNotEmpty() && preview != null) preview.copy(portions = ofWeek) else preview
@@ -221,7 +238,7 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     return DetailModel(
         recipe, household, store.imagePath(recipe.id), recipe.id in store.favorites(), store.avatars(), resolved, entry, portions, problems,
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },
-        monday, week, planned.isNotEmpty(), planned.map { it.occasionId }.toSet(),
+        monday, week, cooking, cook.map { it.date }.distinct(), planned.isNotEmpty(), planned.map { it.occasionId }.toSet(),
         WeightUnits.of(store),
         party.flatMap { p ->
             p.restrictions.mapNotNull { r ->
@@ -238,10 +255,12 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     )
 }
 
-/** This recipe's planned meals from today to the end of the shown week that aren't cooked yet. */
-private fun openMeals(store: Store, d: DetailModel) =
-    store.planEntries(Dates.today().toString(), d.monday.plusDays(6).toString())
-        .filter { (it.source as? MealSource.FromRecipe)?.recipeId == d.recipe.id && it.cookedOn == null }
+/** The planned meals finishing this recipe cooks: the ones Cooking Mode showed amounts for. */
+private fun openMeals(store: Store, d: DetailModel): List<PlanEntry> {
+    val today = Dates.today().toString()
+    return CookingAudience.meals(d.recipe.id, cookingPlan(store), today, store::recipe, on = d.entry?.date)
+        .filter { it.cookedOn == null }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -444,16 +463,21 @@ fun RecipeDetailScreen(
                         }
                     }
                 }
-                val withPortions = m.week.filter { it.portion != null && it.parts.isNotEmpty() }
+                val withPortions = m.cooking.filter { it.portion != null && it.parts.isNotEmpty() }
                 if (withPortions.isNotEmpty()) {
                     val plan = BatchPlan.of(withPortions.flatMap { it.parts }, precise)
                     val fresh = m.recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
-                    val days = if (fresh) 1 else m.week.maxOfOrNull { it.days.size }?.coerceAtLeast(1) ?: 1
+                    val days = if (fresh) 1 else m.cooking.flatMap { it.days }.distinct().size.coerceAtLeast(1)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Quantities are for:", style = MaterialTheme.typography.bodyMedium)
                         AvatarStack(withPortions.map { m.avatar(it.personId) }, 24)
                         Text("  ${io.github.wellnoted.batchwise.core.household.RecipeWeek.headcount(withPortions.size, withPortions.count { w -> members.none { it.id == w.personId } })} · $days day${if (days == 1) "" else "s"}" + (withPortions.firstNotNullOfOrNull { it.shownDate }?.takeIf { fresh }?.let { " (${Dates.day(Dates.parse(it))})" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     }
+                    // A batch for other days than this week's says which, since "3 days" alone would read as these.
+                    if (m.cookingFor.any { it > m.monday.plusDays(6).toString() }) Text(
+                        "For ${Dates.list(m.cookingFor.map(Dates::parse))}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (fresh && m.week.any { it.days.size > 1 }) Text(
                         "Made fresh, so these are one day's amounts. Make it again each day it's planned.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -653,8 +677,8 @@ fun RecipeDetailScreen(
             onEat = { eating = false; finishSingle(m, true) }, onSave = { eating = false; finishSingle(m, false) },
         )
         if (weighing) {
-            val byPortion = m.week.isNotEmpty() && m.week.all { it.portion != null }
-            val shares = m.week.ifEmpty { members.map { PersonWeek(it.id, emptyList(), 1, null) } }.map { w ->
+            val byPortion = m.cooking.isNotEmpty() && m.cooking.all { it.portion != null }
+            val shares = m.cooking.ifEmpty { members.map { PersonWeek(it.id, emptyList(), 1, null) } }.map { w ->
                 val kcal = if (byPortion) w.portion!!.solution.rounded().nutrients.kcal else m.targets[w.personId] ?: 1.0
                 CookedSplit.Share(w.personId, w.containers.coerceAtLeast(1), kcal)
             }
@@ -663,14 +687,13 @@ fun RecipeDetailScreen(
                 if (byPortion) "Split by each person's portion calories." else "Split by each person's calorie target for this meal" +
                     if (!m.portionable) ", since this recipe has no nutrition yet." else ".",
                 m.units, onDismiss = { weighing = false },
-                // Cooked outside a prep session: the week's planned meals from today, or the whole recipe as shared containers.
+                // Cooked outside a prep session: the planned meals of this batch, or the whole recipe as shared containers.
                 save = PortionSave("Add to the kitchen") { grams, eatingNow, whole ->
                     weighing = false
                     scope.launch {
                         val today = Dates.today().toString()
                         val (id, made) = withContext(Dispatchers.IO) {
-                            val entries = c.store.planEntries(today, m.monday.plusDays(6).toString())
-                                .filter { (it.source as? MealSource.FromRecipe)?.recipeId == m.recipe.id && it.cookedOn == null }
+                            val entries = openMeals(c.store, m)
                             val plan = if (entries.isNotEmpty()) {
                                 Cook.withEatingNow(Cook.plan(c.store, c.catalog, entries.map { it.id }, today, grams?.let { mapOf(m.recipe.id to it) }.orEmpty(), if (whole) setOf(m.recipe.id) else emptySet()), eatingNow, entries, today)
                             } else Cook.planUnplanned(c.store, c.catalog, m.recipe, today, eatingNow.size, whole = whole, cookedGrams = grams)

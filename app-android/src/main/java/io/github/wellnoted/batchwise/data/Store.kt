@@ -419,10 +419,10 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     }
 
     /** One logged batch waiting to be pushed. */
-    data class OutboxBatch(val localId: Long, val at: String, val summary: String, val changes: List<Change>)
+    data class OutboxBatch(val localId: Long, val at: String, val summary: String, val changes: List<Change>, val keys: Set<String> = emptySet())
 
     fun outbox(limit: Long): List<OutboxBatch> =
-        q.unpushed(limit).executeAsList().map { OutboxBatch(it.local_id, it.at, it.summary, AppJson.decodeFromString(CHANGES, it.changes_json)) }
+        q.unpushed(limit).executeAsList().map { OutboxBatch(it.local_id, it.at, it.summary, AppJson.decodeFromString(CHANGES, it.changes_json), AppJson.decodeFromString(KEYS, it.keys).toSet()) }
 
     fun outboxSize(): Long = q.unpushedCount().executeAsOne()
 
@@ -747,7 +747,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             library = BatchWiseDocument(recipes = listOfNotNull(recipe)),
             data = HouseholdData(
                 household = household() ?: Household(),
-                plan = listOf(current),
+                // The meals beside it share the occasion's target with it.
+                plan = listOf(current) + planEntries(current.date, current.date).filter { it.id != current.id && it.occasionId == current.occasionId },
                 inventory = inventory(),
                 eaten = listOfNotNull(q.eatenMark(current.id, personId).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) }),
                 ingredientMatches = confirmedMatches(),

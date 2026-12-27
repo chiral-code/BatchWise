@@ -120,4 +120,17 @@ class ShoppingInventoryTest {
         assertEquals(listOf("White rice, cooked"), list.fromHome.map { it.name })
         assertEquals("Chicken breast", list.list.items.single { it.foodId == "usda:1" }.name)
     }
+
+    @Test
+    fun meatBoughtForABatchCoversAllItsDays() {
+        val (store, catalog) = setUp()
+        val days = listOf("2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29")
+        store.commit("Batch", days.map { Change.UpsertPlanEntry(Planning.entry(it, "dinner", "bowl", listOf(Attendee("a"))).copy(cookOn = monday)) })
+        // Bought on Sunday it keeps until Tuesday, and it's all cooked on Monday.
+        store.commit("Bought", listOf(Change.UpsertInventoryItem(InventoryItem("chicken", "Chicken breast", foodId = "usda:1", quantity = Quantity(5000.0, MeasureUnit.G), location = StorageLocation.FRIDGE, added = "2026-10-25"))))
+        fun chicken(today: String) = RangeList.build(store, catalog, monday, sunday, today = today).list.items.firstOrNull { it.foodId == "usda:1" }
+        assertNull(chicken("2026-10-25"))
+        // Still not cooked on Wednesday, it has gone off, and the days left need more.
+        assertNotNull(chicken("2026-10-28"))
+    }
 }

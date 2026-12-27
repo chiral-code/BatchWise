@@ -84,4 +84,15 @@ class CookDaysTest {
         val saved = Json.encodeToString(PlanEntry.serializer(), meal(1, cookOn = 0))
         assertEquals(meal(1, cookOn = 0), Json.decodeFromString(PlanEntry.serializer(), saved))
     }
+
+    @Test
+    fun aBatchsIngredientsAreUsedTheDayItsCooked() {
+        val batch = listOf(meal(0, cookOn = 0), meal(2, cookOn = 0), meal(3, cookOn = 0))
+        fun used(today: Int) = CookDays.usedOn(batch, day(today), recipes::get).let { on -> batch.map { IsoDates.daysBetween(mon, on(it)) } }
+        assertEquals(listOf(0, 0, 0), used(today = -1))
+        // Late, it's cooked today at the earliest, and never counted after the meal itself.
+        assertEquals(listOf(0, 2, 2), used(today = 2))
+        val fresh = listOf(meal(0, "salad"), meal(2, "salad"))
+        assertEquals(listOf(day(0), day(2)), fresh.map(CookDays.usedOn(fresh, day(-1), recipes::get)))
+    }
 }

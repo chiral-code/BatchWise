@@ -1511,12 +1511,13 @@ class BatchWiseService(
         val planned = plan(from, to, scope)
         val (first, last) = CookDays.window(from, to)
         val recipes = s.library.recipes.associateBy { it.id }
-        val picked = MealsToBuy.pick(plan(first, last, scope), from, to, today(), recipes::get, s.data.eaten.map { it.entryId }.toSet())
+        val around = plan(first, last, scope)
+        val picked = MealsToBuy.pick(around, from, to, today(), recipes::get, s.data.eaten.map { it.entryId }.toSet())
         val entries = if (subtractInventory) picked.meals else planned
         // A trip is away from the household's kitchen: its list is its meals and its own hand-added items, with nothing
         // taken off for what's at home, and none of the household's hand-added items or regulars.
         val atHome = scope == PlanScope.Home
-        val demands = calculator(s).demands(entries, problems) +
+        val demands = calculator(s).demands(entries, problems, CookDays.usedOn(around, today(), recipes::get)) +
             s.data.extras.filter { it.isOn(scope) && it.appliesTo(from, to) }.map { it.toDemand() } +
             (if (atHome) InventoryStock.restockDemands(s.data.inventory, s.data.ingredientMatches) else emptyList())
         val catalog = catalog(s)

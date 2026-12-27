@@ -48,6 +48,15 @@ object CookDays {
         return out
     }
 
+    /**
+     * The day each meal's ingredients are used, for telling whether food at home keeps until then: its cook day,
+     * or [today] when that has gone by and it still isn't cooked. [plan] is read as in [of].
+     */
+    fun usedOn(plan: List<PlanEntry>, today: IsoDate, recipe: (String) -> Recipe?): (PlanEntry) -> IsoDate {
+        val days = of(plan, recipe)
+        return { e -> minOf(e.date, maxOf(days[e.id] ?: e.date, today)) }
+    }
+
     /** [entries] as one batch, cooked on the first of their days, when they're one recipe over several days that isn't made fresh. */
     fun asBatch(entries: List<PlanEntry>, recipe: (String) -> Recipe?): List<PlanEntry> {
         val first = entries.minOfOrNull { it.date } ?: return entries

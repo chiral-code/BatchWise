@@ -178,7 +178,7 @@ class RangeList(
             // What's in the kitchen counts toward recipe needs; regulars that are low or out go on the list.
             val inventory = if (atHome) store.inventory() else emptyList()
             val matches = store.confirmedMatches()
-            val demands = calc.demands(used, problems) + extras.map { it.toDemand() } + InventoryStock.restockDemands(inventory, matches)
+            val demands = calc.demands(used, problems, CookDays.usedOn(around, today, store::recipe)) + extras.map { it.toDemand() } + InventoryStock.restockDemands(inventory, matches)
             val beans = HomemadeBeans.split(demands, household.homemadeBeans && atHome, catalog, UpcomingPrep.stock(inventory, matches, catalog))
             val list = ShoppingListBuilder(catalog).build(
                 beans.demands, household.routing,

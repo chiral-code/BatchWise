@@ -62,9 +62,12 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.Balance
+import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -89,6 +92,13 @@ private class CookData(
     val forWhom: String,
 )
 
+/** The plan as [CookingAudience] reads it, for a recipe cooked now for a meal in the next two months. */
+fun cookingPlan(store: Store): List<PlanEntry> {
+    val today = Dates.today()
+    val (first, last) = CookDays.window(today.toString(), today.plusDays(60).toString())
+    return store.scopedPlanEntries(first, last)
+}
+
 /** Where the page position is remembered, so leaving mid-cook and coming back resumes. */
 private fun positionKey(ids: List<String>, from: String?) = "cook_pos/" + ids.sorted().joinToString(",") + (from?.let { "/$it" } ?: "")
 
@@ -96,8 +106,9 @@ private fun positionKey(ids: List<String>, from: String?) = "cook_pos/" + ids.so
  * Cooking Mode: one step per page, big and readable, over the recipe's photo,
  * with a timeline bar along the top, a preview of the next step, and the
  * ingredients that step uses at this person's amounts (or the batch's, in a
- * prep session). Pass one recipe id with no dates for a single recipe, or the
- * session's ids and dates for a prep session.
+ * prep session). Pass one recipe id with no [to] for a single recipe, with the
+ * day of the meal it's for as [from] when there is one, or the session's ids
+ * and dates for a prep session.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -114,10 +125,12 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
             CookData(plan, units, photos, "the whole batch")
         } else {
             val recipe = store.recipe(recipeIds.first()) ?: return@rememberQuery null
-            val calculator = PlanCalculator(household, store::recipe, catalog)
             val today = Dates.today()
-            // The plan decides who it is for: today's meal of this recipe, else the next one planned.
-            val audience = CookingAudience.choose(recipeIds.first(), store.scopedPlanEntries(today.toString(), today.plusDays(60).toString()), today.toString(), household)
+            val around = cookingPlan(store)
+            // Made on the day, it's sized as it is on the plate; a batch is made at the normal targets, as it was bought.
+            val calculator = if (recipe.prep.onTheDay) Balance.calculator(store, catalog, household, plan = around) else PlanCalculator(household, store::recipe, catalog, plan = around)
+            // The plan decides who it is for: the batch for the meal it was opened on ([from]), else for the next one planned.
+            val audience = CookingAudience.choose(recipeIds.first(), around, today.toString(), household, store::recipe, on = from)
             val planned = audience?.let { a -> a.entries.mapNotNull { runCatching { calculator.portions(it) }.getOrNull() } }.orEmpty()
             // Everyone's amounts added up, line by line: the whole meal for the attendees.
             val together = HashMap<RecipeIngredient, Quantity?>()
@@ -135,7 +148,7 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
             // Not planned (or can't be portioned): this person's portion when the recipe can be portioned, otherwise one serving as written.
             val portion = if (usePlan) null else person?.let {
                 runCatching {
-                    calculator.portions(PlanEntry("cooking", today.toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
+                    PlanCalculator(household, store::recipe, catalog).portions(PlanEntry("cooking", today.toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
                         ?.portions?.firstOrNull()
                 }.getOrNull()
             }
