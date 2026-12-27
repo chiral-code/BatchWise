@@ -1077,10 +1077,35 @@ private fun requireAdmin(p: Principal) {
 }
 
 suspend fun <T> ApplicationCall.respondJson(status: HttpStatusCode, value: T, serializer: KSerializer<T>) =
-    respondText(ApiJson.encodeToString(serializer, value), ContentType.Application.Json, status)
+    respondJsonText(status, ApiJson.encodeToString(serializer, value))
 
 suspend inline fun <reified T> ApplicationCall.respondJson(status: HttpStatusCode, value: T) =
-    respondText(ApiJson.encodeToString(kotlinx.serialization.serializer<T>(), value), ContentType.Application.Json, status)
+    respondJsonText(status, ApiJson.encodeToString(kotlinx.serialization.serializer<T>(), value))
+
+/** Below this, gzip saves less than it costs. */
+private const val GZIP_FROM_BYTES = 1024
+
+/**
+ * Sends JSON, gzipped for a client that takes it (phones and browsers both ask by default). A whole
+ * household is megabytes of repetitive JSON, and phones often sync over a slow link.
+ */
+suspend fun ApplicationCall.respondJsonText(status: HttpStatusCode, json: String) {
+    val bytes = json.toByteArray()
+    if (bytes.size < GZIP_FROM_BYTES) return respondBytes(bytes, ContentType.Application.Json, status)
+    response.header(HttpHeaders.Vary, HttpHeaders.AcceptEncoding)
+    if (!acceptsGzip(request.header(HttpHeaders.AcceptEncoding))) return respondBytes(bytes, ContentType.Application.Json, status)
+    val zipped = withContext(Dispatchers.Default) {
+        java.io.ByteArrayOutputStream(bytes.size / 6).also { out -> java.util.zip.GZIPOutputStream(out).use { it.write(bytes) } }.toByteArray()
+    }
+    response.header(HttpHeaders.ContentEncoding, "gzip")
+    respondBytes(zipped, ContentType.Application.Json, status)
+}
+
+/** Whether an Accept-Encoding header takes gzip: named, and not refused with `q=0`. */
+internal fun acceptsGzip(header: String?): Boolean = header.orEmpty().split(',').any { part ->
+    val bits = part.split(';').map { it.trim().lowercase() }
+    bits[0] == "gzip" && bits.drop(1).none { it.startsWith("q=") && it.removePrefix("q=").toDoubleOrNull() == 0.0 }
+}
 
 suspend fun <T> ApplicationCall.receiveJson(serializer: KSerializer<T>): T =
     runCatching { ApiJson.decodeFromString(serializer, receiveText()) }
