@@ -430,7 +430,8 @@ Resources: the household profile, macro targets, and the food database lookup.
   API keys.
 - Docs for Tailscale (including `tailscale serve` for HTTPS), Caddy/Traefik
   reverse proxy, and LAN-only setups.
-- Backups: copy the SQLite file, or use the built-in export (BatchWise JSON).
+- Backups: one zip with the whole household and its photos, saved from a phone, the browser or the server, and
+  restored from any of them. The server also keeps daily copies.
 
 ## 6. Import
 

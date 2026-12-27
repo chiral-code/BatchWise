@@ -78,7 +78,13 @@ changes are left out, and a batch with nothing else in it is answered with the e
 that never heard back can send the push again and nothing counts twice. Batches without `parts`, from older apps, are
 applied each time they come. An older server ignores `parts`.
 
-### A server restored from a backup, or replaced
+### A backup restored in the app
+
+Restoring a backup file in BatchWise ([SERVER.md](SERVER.md#backups)) is one ordinary change on the server, so phones
+receive it like any other and nothing below applies. A phone sends what it still has waiting before it asks for a restore,
+so its own edits don't land on top of it. Edits waiting on other phones are sent when those phones next sync, after the restore.
+
+### A server's data folder restored from a backup, or replaced
 
 `GET /api/sync/head?after=<lastSeq>` also returns `firstId` and `afterId`, the ids of the server's first event and of the
 event numbered `after`. The phone keeps the ids it knows for the same two and compares them at the start of every sync:

@@ -144,6 +144,22 @@ personal data and move through sync, not shared files.
   "occasions": [ { "id": "lunch", "label": "First meal", "kcalShare": 45 }, … ] }
 ```
 
+## Backup files
+
+A backup is a zip that holds a whole household. Phones and servers write the same file and read each other's.
+
+| Entry | What it is |
+| --- | --- |
+| `backup.json` | What the file says about itself: `format` (`"batchwise-backup"`), `version` (1), `createdAt`, `source` (`server` or `phone`), `reason` (`download`, `daily` or `before-restore`), and how many recipes, foods, people, meals, kitchen items and photos there are. `photos` is how many the household names and `photosInFile` how many are here. |
+| `library.json` | The recipes and foods, as the document this page describes |
+| `household.json` | Everything else: people, plan, what was eaten, drinks, water, kitchen, shopping list, stores, products and settings, and which photo (by SHA-256) belongs to which recipe or kitchen item |
+| `phone.json` | Only from a phone: its favorite recipes, and which recipes are another size of one that's shown |
+| `images/<sha256>` | Each photo once, named by the SHA-256 of its bytes. Optional. |
+
+A reader refuses a `version` newer than it knows, ignores entries and fields it doesn't know, and reads entries only by
+these names. A photo whose bytes don't match its name isn't used. Restoring replaces what is there with what is in the
+file; see [SERVER.md](SERVER.md#backups).
+
 ## Substitution and feedback
 
 ```jsonc

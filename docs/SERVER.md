@@ -34,7 +34,8 @@ On Windows, run it with the release launcher so a rebuild can't break the runnin
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BATCHWISE_DATA_DIR` | `./data` (`/data` in Docker) | Where the JSON files live. Back up this folder. After restoring a backup, open each phone once: it sends back what it had changed since ([SYNC.md](SYNC.md#a-server-restored-from-a-backup-or-replaced)). |
+| `BATCHWISE_DATA_DIR` | `./data` (`/data` in Docker) | Where the JSON files live. The server also makes daily copies of the household ([Backups](#backups)). To keep the whole server, tokens and history included, back up this folder. After restoring the folder from a backup, open each phone once: it sends back what it had changed since ([SYNC.md](SYNC.md#a-servers-data-folder-restored-from-a-backup-or-replaced)). |
+| `BATCHWISE_BACKUP_DIR` | `<data dir>/backups` | Where the daily copies go. Best on another disk: then every photo is copied there too, and the folder is enough by itself to bring the household back ([Backups](#backups)). |
 | `BATCHWISE_PORT` | `8484` | HTTP port |
 | `BATCHWISE_HOST` | `0.0.0.0` | Bind address |
 | `BATCHWISE_ALLOWED_HOSTS` | *(none)* | Comma-separated host names clients use, e.g. `nas.tail1234.ts.net`. MCP rejects other `Host` headers to block DNS-rebinding attacks. `localhost` is always allowed. `*` disables the check. |
@@ -391,6 +392,44 @@ Undos are audited too, so they can be redone.
 
 Only `--admin` (device) tokens can approve proposals, undo, sync, export the
 library or read the audit log.
+
+## Backups
+
+A backup is one zip file with the whole household: recipes and their photos, foods, people, plans, what was eaten, the
+kitchen, the shopping list, stores, products and settings. [FORMAT.md](FORMAT.md#backup-files) describes it. A file from
+a phone and a file from the server are the same kind and can be restored on either.
+
+Not in a backup: history, tokens and signed-in browsers, store and assistant keys, proposals still waiting, and what was
+already sent to store carts. To keep those too, copy the data folder.
+
+**Download one** in the web app under Settings > Backup, or on the server:
+
+```sh
+batchwise-server backup household.zip     # or - for standard output
+```
+
+**Daily copies.** Each day something changed, the server saves a copy by itself. It keeps the last 7 days that have one,
+the last 8 weeks, and the last 5 copies made before a restore. These copies have no photos in them, because the server
+never deletes a photo; downloading one puts its photos back in. With `BATCHWISE_BACKUP_DIR` set, each photo is also copied
+once into `images/` in that folder. Without it, the copies are on the same disk as everything else and don't help when that
+disk fails.
+
+**Restore one** in the web app or in the phone app (Settings > Back up and restore). It shows what would come back, change
+and be removed before anything happens. A restore is one ordinary change: phones get it by syncing, and it can be undone.
+What was there before is saved as a copy first. Photos the backup names but doesn't have are left as they are now.
+
+To move to a new server, restore a backup there, then connect each phone to it.
+
+| Request | Does |
+| --- | --- |
+| `GET /api/backup` | The household as it is now, as a zip |
+| `GET /api/backups` | The copies the server keeps, newest first |
+| `GET /api/backups/{id}` | One of them, with its photos put back in |
+| `GET /api/backups/{id}/preview` | What restoring it would do |
+| `POST /api/backups` | Takes a backup file as the request body and answers with its `id` and the same preview. Nothing changes yet, and the file is dropped after an hour. |
+| `POST /api/backups/{id}/restore` | Restores it. Answers with the `auditId` to undo it by, or none when nothing had to change. |
+
+All of them need a household device token. Agents get `403`.
 
 ## Reach it over Tailscale
 
@@ -840,6 +879,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Workbook | `GET /export/workbook.xlsx?from=&to=&trip=&units=us\|metric` (the formatted xlsx, a `Content-Disposition` download with its file name; same access and 366-day cap as the CSV routes) |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Photos | `PUT /images/{sha256}` · `GET /images/{sha256}` · `HEAD /images/{sha256}` · `GET /images/missing?have=` · `POST /images/missing` (device tokens only, see [Recipe photos](#recipe-photos)) |
+| Backups | `GET /backup` · `GET /backups` · `POST /backups` · `GET /backups/{id}` · `GET /backups/{id}/preview` · `POST /backups/{id}/restore` (device tokens only, see [Backups](#backups)) |
 | Sync | `GET /sync/snapshot` · `GET /sync/photos` · `GET /sync/changes?after=` · `POST /sync/push` · `POST /sync/known` (which of a phone's edits the server already has) (see [SYNC.md](SYNC.md)) |
 
 To import another app's recipe export from the machine that has it:
