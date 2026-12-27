@@ -344,7 +344,12 @@ sealed interface Change {
         // A meal is stamped with the trip its people are on, so it stays on that trip's plan once they are home.
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.upsert(Trips.stamp(s.data.household, entry), position) { it.id }))
         override fun wholeRecords(before: Snapshot): List<Change> = listOf(copy(entry = Trips.stamp(before.data.household, entry)))
-        override fun keys(before: Snapshot) = setOf("plan:${entry.id}")
+
+        /** The meal holds everyone's logged amounts ([SetAttendeeAmounts]), so saving it touches those too: one logged elsewhere meanwhile isn't lost unnoticed. */
+        override fun keys(before: Snapshot): Set<String> {
+            val was = before.data.plan.firstOrNull { it.id == entry.id }?.attendees.orEmpty()
+            return setOf("plan:${entry.id}") + (was + entry.attendees).map { "portion:${entry.id}:${it.personId}" }
+        }
         override fun inverse(before: Snapshot) =
             listOf(before.data.plan.firstOrNull { it.id == entry.id }?.let(::UpsertPlanEntry) ?: DeletePlanEntry(entry.id))
     }
@@ -577,7 +582,7 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("inventory:${item.id}")
         override fun inverse(before: Snapshot) =
-            listOf(before.data.inventory.firstOrNull { it.id == item.id }?.let(::UpsertInventoryItem) ?: DeleteInventoryItem(item.id))
+            if (before.item(item.id) == null) listOf(DeleteInventoryItem(item.id)) else apply(before).itemRecords(before, item.id)
     }
 
     @Serializable @SerialName("delete_inventory_item")
@@ -695,7 +700,7 @@ sealed interface Change {
 
         override fun keys(before: Snapshot) = setOf("inventory:$id") + if (splits(before)) setOf("inventory:$splitId") else emptySet()
         override fun inverse(before: Snapshot) =
-            before.restoreEdited(id) + if (splits(before)) listOf(before.item(splitId)?.let(::UpsertInventoryItem) ?: DeleteInventoryItem(splitId)) else emptyList()
+            apply(before).itemRecords(before, id, splitId)
         override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id, splitId)
     }
 
@@ -1258,13 +1263,16 @@ private fun Snapshot.editItem(id: String, edit: (InventoryItem) -> InventoryItem
 private fun Snapshot.restoreEdited(id: String): List<Change> = item(id)?.let { listOf(Change.UpsertInventoryItem(it)) } ?: emptyList()
 
 /** Whole-record changes taking inventory items [ids] from this state to [after]. */
-private fun Snapshot.itemRecords(after: Snapshot, vararg ids: String): List<Change> = ids.distinct().mapNotNull { id ->
+private fun Snapshot.itemRecords(after: Snapshot, vararg ids: String): List<Change> = ids.distinct().flatMap { id ->
     val was = item(id)
     val now = after.item(id)
     when {
-        now != null -> if (now == was) null else Change.UpsertInventoryItem(now)
-        was != null -> Change.DeleteInventoryItem(id)
-        else -> null
+        now == was -> emptyList()
+        now == null -> listOf(Change.DeleteInventoryItem(id))
+        // Back to the default area of the same type. Saving the item without an area keeps the one it has, so it's taken out and put back.
+        now.areaId == null && was?.areaId != null && was.location == now.location ->
+            listOf(Change.DeleteInventoryItem(id), Change.UpsertInventoryItem(now, after.data.inventory.indexOfFirst { it.id == id }))
+        else -> listOf(Change.UpsertInventoryItem(now))
     }
 }
 

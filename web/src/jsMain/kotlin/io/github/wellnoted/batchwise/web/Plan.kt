@@ -246,7 +246,7 @@ class PlanModel(private val api: BatchWiseApi, today: String, private val trip: 
 
     /** Whether a change to [keys] (from the live feed) touches what's on screen. */
     fun touchedBy(keys: List<String>, truncated: Boolean): Boolean =
-        truncated || keys.any { it.startsWith("plan:") || it.startsWith("person:") || it.startsWith("recipe:") || it.startsWith("eaten:") || it.startsWith("inventory:") }
+        truncated || keys.any { it.startsWith("plan:") || it.startsWith("portion:") || it.startsWith("person:") || it.startsWith("recipe:") || it.startsWith("eaten:") || it.startsWith("inventory:") }
 }
 
 private fun kotlinx.serialization.json.JsonObjectBuilder.strings(key: String, values: List<String>) =

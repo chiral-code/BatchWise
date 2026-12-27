@@ -105,6 +105,7 @@ class PlanModelTest {
     fun onlyPlanChangesReloadThePlan() {
         val model = PlanModel(BatchWiseApi(Server()), "2026-11-01")
         assertTrue(model.touchedBy(listOf("plan:2026-11-01:dinner:thomas"), truncated = false))
+        assertTrue(model.touchedBy(listOf("portion:2026-11-01:dinner:thomas:thomas"), truncated = false))
         assertTrue(model.touchedBy(emptyList(), truncated = true))
         assertFalse(model.touchedBy(listOf("match:onion"), truncated = false))
     }

@@ -170,4 +170,24 @@ class UndoSyncTest {
         assertEquals(listOf("ande-phone", "thomas-phone", "ande-phone"), feed.events.map { it.deviceId })
         assertFailsWith<ForbiddenException> { s.syncChanges(agent, 0, 10) }
     }
+
+    /** A meal is saved whole, with everyone's amounts in it, so an edit made without someone's logged amounts replaces them. */
+    @Test
+    fun aMealEditThatWouldReplaceLoggedAmountsIsNoticed() = runBlocking<Unit> {
+        val s = service()
+        val meal = PlanEntry("p1", "2026-10-19", "dinner", MealSource.FromRecipe("soup"), listOf(Attendee("thomas")))
+        s.submit(admin, "seed", listOf(Change.UpsertRecipe(soup), Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPlanEntry(meal)))
+        val edited = s.submit(admin, "note", listOf(Change.UpsertPlanEntry(meal.copy(note = "early")))).auditId!!
+        val base = s.store.lastSeq
+        val ate = Change.SetAttendeeAmounts("p1", "thomas", mapOf("0" to Quantity(90.0, MeasureUnit.G)))
+        s.syncPush(Principal.admin("a", "a"), SyncPush("a", base, listOf(SyncBatch("ate", "2099-10-19T19:00:00Z", listOf(ate)))))
+
+        // Another phone, which hasn't seen that, changed the note before it: the amounts stay, and it is told.
+        val late = s.syncPush(Principal.admin("b", "b"), SyncPush("b", base, listOf(SyncBatch("note", "2099-10-19T18:00:00Z", listOf(Change.UpsertPlanEntry(meal.copy(note = "late")))))))
+        assertEquals("server", late.conflicts.single().winner)
+        assertEquals(ate.amounts, s.snapshot.data.plan.single().attendees.single().amounts)
+        // Undoing the older edit would lose them too.
+        assertFailsWith<ConflictException> { s.undo(admin, edited) }
+        assertEquals(ate.amounts, s.snapshot.data.plan.single().attendees.single().amounts)
+    }
 }
