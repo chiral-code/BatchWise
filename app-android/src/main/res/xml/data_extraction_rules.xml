@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android backs an app up to the cloud only while its data stays under 25 MB. Photos soon pass that, and then
+  nothing is backed up, recipes and plans included. So the cloud copy leaves out photos, and the food database,
+  which the app copies out of its own package again. Moving to a new phone has no such limit and keeps photos.
+  Android 12 and later. backup_rules.xml is the same for older versions.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="images/" />
+        <exclude domain="file" path="last_crash.txt" />
+        <exclude domain="database" path="foods.sqlite" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="last_crash.txt" />
+        <exclude domain="database" path="foods.sqlite" />
+    </device-transfer>
+</data-extraction-rules>

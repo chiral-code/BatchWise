@@ -133,7 +133,7 @@ Design and format documentation lives in [`docs/`](docs):
 
 ## Privacy
 
-BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode,. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run.
+BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode, or chatting with an assistant you set up. Recipes, photos, plans and the kitchen are stored on the device. If you use Android's own backup, it includes BatchWise's data but not its photos. With a server, data goes only to the server you run.
 
 ## Data
 
