@@ -47,6 +47,7 @@ import io.github.wellnoted.batchwise.data.HttpTransport
 import io.github.wellnoted.batchwise.data.Pairing
 import io.github.wellnoted.batchwise.data.PairingLink
 import io.github.wellnoted.batchwise.data.SyncClient
+import io.github.wellnoted.batchwise.data.SyncToken
 import io.github.wellnoted.batchwise.data.SyncWorker
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +134,7 @@ fun BrowserSignInDialog(link: BrowserLink, onDone: () -> Unit) {
         val me = ThisPhone.personId(store, household)
         BrowserSignInInfo(
             store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() },
-            store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() },
+            SyncToken.get(store),
             ThisPhone.firstPeople(household?.people.orEmpty().filter { it.kind == PersonKind.MEMBER }, me),
             me,
         )
@@ -258,6 +259,7 @@ fun JoinServerDialog(link: PairingLink, onDone: (joined: Boolean) -> Unit) {
                     }.onFailure { e ->
                         error = when {
                             e.message?.contains("HTTP 4") == true -> "That code has expired or was already used. Ask for a new one."
+                            e is SyncToken.NotSaved -> e.message
                             else -> "Couldn't reach the server: ${e.message}"
                         }
                     }

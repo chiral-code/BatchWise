@@ -53,8 +53,9 @@ object Pairing {
             c.disconnect()
         }
         val paired = AppJson.decodeFromString(PairedDevice.serializer(), text)
+        // First, because it can fail: the new address must not end up with the old token.
+        SyncToken.set(store, paired.token)
         store.setMeta(SyncClient.META_URL, link.serverUrl)
-        store.setMeta(SyncClient.META_TOKEN, paired.token)
         store.setMeta(SyncClient.META_DEVICE, paired.deviceId)
         link.serverName?.let { store.setMeta(META_SERVER_NAME, it) }
         paired.personId?.let { ThisPhone.set(store, it) }

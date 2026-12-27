@@ -515,6 +515,7 @@ class SyncClient(
         @Volatile var defaultImagesDir: File? = null
 
         const val META_URL = "sync_url"
+        /** Where earlier versions kept the token, in plain text. [SyncToken] reads and writes it now. */
         const val META_TOKEN = "sync_token"
         const val META_DEVICE = "sync_device_id"
         const val META_LAST_SEQ = "sync_last_seq"
@@ -588,7 +589,7 @@ class SyncClient(
         /** A client for the configured server, or null when sync isn't set up. */
         fun configured(store: Store): SyncClient? {
             val url = store.meta(META_URL)?.takeIf { it.isNotBlank() } ?: return null
-            val token = store.meta(META_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
+            val token = SyncToken.get(store) ?: return null
             return SyncClient(store, HttpTransport(url, token), deviceId(store))
         }
     }

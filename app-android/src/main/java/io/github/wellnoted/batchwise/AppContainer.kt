@@ -11,6 +11,7 @@ import io.github.wellnoted.batchwise.data.AppSchema
 import io.github.wellnoted.batchwise.data.Matching
 import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.data.SyncClient
+import io.github.wellnoted.batchwise.data.SyncToken
 import io.github.wellnoted.batchwise.data.SyncWorker
 import io.github.wellnoted.batchwise.data.UsdaDatabase
 import java.io.File
@@ -56,10 +57,12 @@ class AppContainer(context: Context) {
         store.onCommit = { if (syncConfigured()) SyncWorker.soon(app) }
     }
 
-    fun syncConfigured() = !store.meta(SyncClient.META_URL).isNullOrBlank() && !store.meta(SyncClient.META_TOKEN).isNullOrBlank()
+    fun syncConfigured() = !store.meta(SyncClient.META_URL).isNullOrBlank() && SyncToken.isSet(store)
 
     /** Called once per process start. */
     fun onStart() {
+        // A server token saved in plain text by an earlier build is encrypted.
+        runCatching { SyncToken.migrate(store) }.onFailure { android.util.Log.w("BatchWise", "The server token isn't encrypted yet", it) }
         // Store names typed on this phone in earlier builds become synced stores.
         Thread {
             runCatching { io.github.wellnoted.batchwise.data.Stores.migrateLocalNames(store) }

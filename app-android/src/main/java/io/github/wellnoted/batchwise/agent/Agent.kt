@@ -7,6 +7,7 @@ import io.github.wellnoted.batchwise.data.AppJson
 import io.github.wellnoted.batchwise.data.HttpTransport
 import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.data.SyncClient
+import io.github.wellnoted.batchwise.data.SyncToken
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,6 +87,8 @@ class AgentSettings(private val store: Store) {
 object Secrets {
     private const val ALIAS = "batchwise-agent-keys"
 
+    /** One at a time: two threads each making the first key would leave one with text nothing can decrypt. */
+    @Synchronized
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
@@ -312,7 +315,7 @@ class AgentSession(
 
     private fun server(): Pair<String, String> {
         val url = store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Settings → Sync and history → Server sync).")
-        val token = store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() } ?: error("Connect a BatchWise server first (Settings → Sync and history → Server sync).")
+        val token = SyncToken.get(store) ?: error("Connect a BatchWise server first (Settings → Sync and history → Server sync).")
         return url to token
     }
 
