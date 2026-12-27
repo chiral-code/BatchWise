@@ -628,9 +628,10 @@ class BatchWiseService(
     /**
      * Applies batches a device made offline. Each batch is checked against
      * events after the device's [baseSeq] that came from elsewhere and touched
-     * the same records. Then the last writer wins by timestamp: a newer device
-     * batch applies, and an older one is skipped and reported, so the device
-     * can show it and re-pull.
+     * the same records. Then the last writer wins by timestamp, record by
+     * record: what the server has newer is left out, reported, and comes back
+     * with the pull that follows. A batch whose changes depend on each other
+     * ([independent]) is skipped whole instead.
      */
     suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult {
         requireDevice(principal)
@@ -646,18 +647,30 @@ class BatchWiseService(
             val keys = batch.changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
             val touching = others.filter { it.keys.any(keys::contains) }
             val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
-            val newest = touching.maxByOrNull { it.at }
-            if (newest != null && newest.at > batch.at) {
+            val newer = touching.filter { it.at > batch.at }.flatMap { it.keys.filter(keys::contains) }.toSet()
+            val changes = if (newer.isEmpty()) batch.changes else batch.changes.filter { c -> c.keys(now).none(newer::contains) }
+            if (newer.isNotEmpty() && (changes.isEmpty() || !independent(batch.changes))) {
                 conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id })
                 return@forEachIndexed
             }
-            if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
+            if (touching.isNotEmpty()) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id }, leftOut = newer.toList())
             // Older apps write whole items without the process field, and whole recipes without prep; keep both.
-            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(batch.changes, now), now), batch.at, push.deviceId)
+            accepted += FileStore.Pending(principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(changes, now), now), batch.at, push.deviceId)
         }
         val applied = if (accepted.isEmpty()) emptyList() else store.commitAll(accepted).map { it.seq }
         return SyncPushResult(applied, conflicts, store.lastSeq)
     }
+
+    /**
+     * Whether each of [changes] stands on its own, so leaving one out doesn't spoil the rest: a plan of many meals, an
+     * import of many recipes, or a plan taken off again. Anything mixed may be one act, like moving a meal (off one day,
+     * onto another) or cooking (food taken, boxes made), and is kept together.
+     */
+    private fun independent(changes: List<Change>): Boolean = listOf<(Change) -> Boolean>(
+        { it is Change.UpsertPlanEntry },
+        { it is Change.DeletePlanEntry },
+        { it is Change.UpsertRecipe || it is Change.UpsertFood || it is Change.SetRecipeImage },
+    ).any(changes::all)
 
     /**
      * Whole-recipe writes from a device that would turn a fresh recipe back

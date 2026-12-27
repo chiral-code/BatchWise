@@ -60,7 +60,8 @@ back in the feed and re-apply idempotently, because changes are whole-record
 upserts.
 
 Order on each sync: push the outbox, then pull. Do it on app start, after
-local edits (debounced), and on a periodic WorkManager job.
+local edits (debounced), each time the app comes into view (unless one ran in the
+last minute), and on a periodic WorkManager job. One sync runs at a time in the app.
 
 ## Change kinds a device doesn't know
 
@@ -73,8 +74,12 @@ a `kind` it has never heard of decodes as `Change.Unknown`, which keeps the whol
   version of BatchWise were skipped (kinds)", so the sync screen shows what to update for.
 - **Outbox.** A stored batch holding an unknown kind is still read, and goes out as it was stored (same kind, same fields).
   Nothing queued on the phone is dropped, rewritten or sent twice. If the server doesn't know that kind either, it refuses
-  the push with HTTP 400. The phone then sends the other batches and keeps the ones holding an unknown kind queued (unmarked,
-  so they go out in a later sync once the server or the app is updated), and says so in the sync report.
+  the push with HTTP 400, and the same happens when the phone is ahead of the server and sends a kind of its own the server
+  hasn't got. The phone sends the push again in halves until it finds the batches at fault. Those stay queued (unmarked, so
+  they go out in a later sync once the server is updated), with any later batch that touches the same records behind them.
+  Everything else goes out, the pull still runs, and the sync report says how many are waiting.
+- A held batch goes out with the `baseSeq` the phone was at when it was first held, so the server still compares it with
+  what others changed while it waited.
 - Only an unknown *kind* is tolerated. A known kind with a missing or invalid field still fails, since that is a mistake
   rather than a newer version.
 - The server does not use `ChangeJson`: a phone that pushes a kind the server can't read gets an error, so nothing is
@@ -178,8 +183,9 @@ Resolution is **last writer wins per record**, by `at`:
 
 | Case | Outcome | `winner` |
 | --- | --- | --- |
+| Some records in the batch are newer on the server, and its changes stand on their own (all planned meals, all meals taken off, or all recipes, foods and recipe photos) | Those records are left out and the rest applies | `"device"`, with the records in `leftOut` |
 | The batch is newer than every conflicting event | It applies | `"device"` |
-| The batch is older | It's skipped, and the device's local copy is overwritten by the pull that follows | `"server"` |
+| The batch is older on some record, and its changes belong together (a moved meal, a cook) or none are left | It's skipped, and the device's local copy is overwritten by the pull that follows | `"server"` |
 
 Both cases are reported, so the app can say "Ande changed Tuesday's dinner;
 your edit from 9:00 was replaced".

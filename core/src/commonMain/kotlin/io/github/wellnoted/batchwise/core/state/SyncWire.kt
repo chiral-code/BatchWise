@@ -33,6 +33,11 @@ data class SyncConflict(
     /** "server" means the device's batch was skipped. "device" means it applied over the newer-looking server change. */
     val winner: String,
     val serverEvents: List<String>,
+    /**
+     * Records whose change was left out because the server's is newer, while the rest of the batch applied. The batch has
+     * its own entry in [SyncPushResult.applied], so [winner] is "device": older apps count on that to line the two up.
+     */
+    val leftOut: List<String> = emptyList(),
 )
 
 @Serializable

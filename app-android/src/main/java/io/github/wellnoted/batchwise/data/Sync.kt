@@ -310,7 +310,10 @@ class SyncClient(
         store.setMeta(META_WARNINGS, AppJson.encodeToString(ListSerializer(String.serializer()), health.warnings))
     }
 
-    private fun syncOnce(now: () -> String): SyncReport {
+    /** One sync at a time in this app: two that overlap would both send the same edits, and count them twice. */
+    private fun syncOnce(now: () -> String): SyncReport = synchronized(ONE_AT_A_TIME) { exchange(now) }
+
+    private fun exchange(now: () -> String): SyncReport {
         var lastSeq = store.meta(META_LAST_SEQ)?.toLongOrNull()
         val takeSnapshot = lastSeq == null && store.isEmpty()
         // Eaten marks from before they synced go up with this push, unless the server's state replaces this phone's.
@@ -327,56 +330,101 @@ class SyncClient(
         var pulled = 0
         var skipped = 0
         val unknownKinds = mutableListOf<String>()
-        // Batches the server refused to read because of a kind it doesn't know. They stay queued, unsent and unmarked, and are tried again next sync.
+        // Batches the server refused. They stay queued, unmarked, and are tried again next sync, as edits made after [heldSince].
         val held = linkedSetOf<Long>()
+        val heldSince = heldSince().toMutableMap()
+        val done = hashSetOf<Long>()
         fun report(): SyncReport {
             if (unknownKinds.isNotEmpty()) {
                 conflicts += "${unknownKinds.size} change(s) from a newer version of BatchWise were skipped (${unknownKinds.distinct().joinToString()}). Update the app to get them."
             }
             if (held.isNotEmpty()) {
-                conflicts += "${held.size} change batch(es) are waiting on this phone because they hold a change the server doesn't know yet. They stay queued and go out once the server or the app is updated."
+                conflicts += "${held.size} change${if (held.size == 1) " is" else "s are"} waiting on this phone because the server couldn't take ${if (held.size == 1) "it" else "them"}. Update the server to send ${if (held.size == 1) "it" else "them"}."
             }
             return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
         }
-        fun push(groups: List<List<Store.OutboxBatch>>): SyncPushResult = decode(
+        fun send(groups: List<List<Store.OutboxBatch>>, baseSeq: Long): SyncPushResult = decode(
             transport.post(
                 "/sync/push",
-                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, lastSeq!!, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }) })),
+                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, baseSeq, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }) })),
             ),
             SyncPushResult.serializer(),
         )
+        fun sent(groups: List<List<Store.OutboxBatch>>, result: SyncPushResult) {
+            val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
+            val seqs = result.applied.iterator()
+            store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } })
+            if (groups.any { g -> g.any { heldSince.remove(it.localId) != null } }) saveHeldSince(heldSince)
+            result.conflicts.forEach { c ->
+                conflicts += when {
+                    c.winner == "server" -> "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
+                    c.leftOut.isNotEmpty() -> "“${c.summary}” was applied except for ${c.leftOut.size} thing${if (c.leftOut.size == 1) "" else "s"} changed elsewhere since. The newer change was kept for ${if (c.leftOut.size == 1) "it" else "those"}."
+                    else -> "“${c.summary}” replaced an older change made elsewhere."
+                }
+            }
+            groups.forEach { g -> done += g.map { it.localId } }
+            pushed += groups.sumOf { it.size }
+        }
+        fun hold(batches: List<Store.OutboxBatch>, baseSeq: Long) {
+            held += batches.map { it.localId }
+            batches.forEach { heldSince.getOrPut(it.localId) { baseSeq } }
+            saveHeldSince(heldSince)
+        }
+        /**
+         * Sends what the server will take. It refuses a push whole (400) when it can't read one change in it, which an
+         * older server can't when the phone is ahead of it. So a refused push is sent again in halves until the batch at
+         * fault is alone. That one is held, along with later batches that touch the same records and so build on it.
+         */
+        fun push(batches: List<Store.OutboxBatch>, baseSeq: Long) {
+            val keys = hashSetOf<String>()
+            val ready = mutableListOf<Store.OutboxBatch>()
+            for (b in batches) {
+                if (b.localId in done) continue
+                if (b.localId !in held && b.keys.any(keys::contains)) hold(listOf(b), baseSeq)
+                if (b.localId in held) keys += b.keys else ready += b
+            }
+            if (ready.isEmpty()) return
+            val groups = coalesce(ready)
+            val result = try {
+                send(groups, baseSeq)
+            } catch (e: SyncHttpException) {
+                if (e.code != 400) throw e
+                // A kind this build can't read is the likeliest cause, so those go first.
+                val unreadable = ready.filter { b -> b.changes.any { it is Change.Unknown } }
+                val suspects = unreadable.takeIf { it.size < ready.size && it.isNotEmpty() } ?: ready.takeIf { it.size == 1 }
+                if (suspects != null) {
+                    log.warning("The server refused the push (${e.message?.take(200)}); holding back ${suspects.size} batch(es): ${suspects.joinToString { it.summary }}")
+                    hold(suspects, baseSeq)
+                } else {
+                    push(batches.take(batches.indexOf(ready[ready.size / 2])), baseSeq)
+                }
+                if (ready.size > 1) push(batches, baseSeq)
+                return
+            }
+            sent(groups, result)
+        }
         // Push then pull, repeated while edits keep arriving mid-sync.
         repeat(MAX_ROUNDS) {
-            val outbox = store.outbox(PUSH_BATCHES).filter { it.localId !in held }
+            val outbox = store.outbox(PUSH_BATCHES + held.size)
+            val touched = hashSetOf<String>()
             if (outbox.isNotEmpty()) {
                 // A stored batch with a kind this build can't read is still sent, exactly as stored: never dropped, never rewritten.
                 outbox.forEach { b ->
                     b.changes.filterIsInstance<Change.Unknown>().forEach { log.warning("Outgoing batch '${b.summary}' holds change kind '${it.kind}', which this version doesn't know; sending it as stored") }
                 }
-                var groups = coalesce(outbox)
-                val result: SyncPushResult? = try {
-                    push(groups)
-                } catch (e: SyncHttpException) {
-                    // A server that doesn't know a kind rejects the whole push (400). Hold back only the batches that carry one, so the rest still go out.
-                    val unreadable = outbox.filter { b -> b.changes.any { it is Change.Unknown } }
-                    if (e.code != 400 || unreadable.isEmpty()) throw e
-                    log.warning("The server refused the push (${e.message?.take(200)}); holding back ${unreadable.size} batch(es) with a change it may not know: ${unreadable.joinToString { it.summary }}")
-                    held += unreadable.map { it.localId }
-                    groups = coalesce(outbox.filter { it.localId !in held })
-                    if (groups.isEmpty()) null else push(groups)
-                }
-                if (result != null) {
-                    val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
-                    val seqs = result.applied.iterator()
-                    store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } })
-                    result.conflicts.forEach { c ->
-                        conflicts += if (c.winner == "server") "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
-                        else "“${c.summary}” replaced an older change made elsewhere."
-                    }
-                    pushed += groups.sumOf { it.size }
+                // Batches held in an earlier sync were made before events pulled since, so the server compares them from there.
+                val pending = outbox.filter { it.localId !in held }
+                val bases = pending.map { heldSince[it.localId] ?: lastSeq!! }
+                // Those events also replaced what these changed here: once sent, they're applied again as they come back.
+                pending.filterIndexed { i, _ -> bases[i] != lastSeq }.forEach { touched += it.keys }
+                var from = 0
+                while (from < pending.size) {
+                    val to = (from until pending.size).firstOrNull { bases[it] != bases[from] } ?: pending.size
+                    val run = pending.subList(from, to).toSet()
+                    push(outbox.filter { it in run || it.localId in held }, bases[from])
+                    from = to
                 }
             }
-            val touched = hashSetOf<String>()
             while (true) {
                 val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
                 unknownKinds += page.skipped
@@ -399,6 +447,12 @@ class SyncClient(
         }
         return report()
     }
+
+    /** The position each held batch was made at, by its local id. */
+    private fun heldSince(): Map<Long, Long> =
+        store.meta(META_HELD_SINCE)?.let { text -> runCatching { AppJson.decodeFromString(HELD_SINCE, text) }.getOrNull() }.orEmpty()
+
+    private fun saveHeldSince(since: Map<Long, Long>) = store.setMeta(META_HELD_SINCE, AppJson.encodeToString(HELD_SINCE, since))
 
     /** A one-use pairing code for another phone (POST /api/pairing). */
     fun createPairing(minutes: Int): PairingOffer =
@@ -503,6 +557,9 @@ class SyncClient(
         const val META_TOKEN = "sync_token"
         const val META_DEVICE = "sync_device_id"
         const val META_LAST_SEQ = "sync_last_seq"
+        private const val META_HELD_SINCE = "sync_held_since"
+        private val HELD_SINCE = kotlinx.serialization.builtins.MapSerializer(Long.serializer(), Long.serializer())
+        private val ONE_AT_A_TIME = Any()
         const val META_REPORT = "sync_last_report"
         const val META_WARNINGS = "sync_server_warnings"
         const val META_PHOTOS_CHECKED = "sync_photos_checked"

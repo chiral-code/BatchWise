@@ -356,7 +356,7 @@ WHERE pushed = 0 AND undo_of IS NULL
 ORDER BY local_id DESC LIMIT 1;
 
 unpushed:
-SELECT local_id, at, summary, changes_json FROM change_log WHERE pushed = 0 ORDER BY local_id LIMIT ?;
+SELECT local_id, at, summary, changes_json, keys FROM change_log WHERE pushed = 0 ORDER BY local_id LIMIT ?;
 
 unpushedCount:
 SELECT count(*) FROM change_log WHERE pushed = 0;

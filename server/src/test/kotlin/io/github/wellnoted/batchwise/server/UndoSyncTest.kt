@@ -170,4 +170,36 @@ class UndoSyncTest {
         assertEquals(listOf("ande-phone", "thomas-phone", "ande-phone"), feed.events.map { it.deviceId })
         assertFailsWith<ForbiddenException> { s.syncChanges(agent, 0, 10) }
     }
+
+    @Test
+    fun oneClashingMealDoesntDropTheRestOfAPlan() = runBlocking<Unit> {
+        val s = service()
+        s.submit(admin, "Add soup", listOf(Change.UpsertRecipe(soup)))
+        fun meal(day: Int, by: String) = PlanEntry("d$day", "2026-11-%02d".format(day), "dinner", MealSource.FromRecipe("soup"), listOf(Attendee(by)))
+        // Ande's phone plans the 3rd while Thomas's, offline, has planned two weeks a little earlier.
+        s.syncPush(admin, SyncPush("ande-phone", 1, listOf(SyncBatch("Plan dinner", "2026-10-20T10:00:00Z", listOf(Change.UpsertPlanEntry(meal(3, "ande")))))))
+        val plan = (1..14).map { Change.UpsertPlanEntry(meal(it, "thomas")) }
+        val r = s.syncPush(admin, SyncPush("thomas-phone", 1, listOf(SyncBatch("Create plan", "2026-10-20T09:00:00Z", plan))))
+        assertEquals(1, r.applied.size)
+        assertEquals("device", r.conflicts.single().winner, "it has a place in applied, which older apps go by")
+        assertEquals(listOf("plan:d3"), r.conflicts.single().leftOut)
+        assertEquals(14, s.snapshot.data.plan.size)
+        assertEquals(listOf("d3"), s.snapshot.data.plan.filter { e -> e.attendees.any { it.personId == "ande" } }.map { it.id })
+        // The feed carries only what was applied.
+        assertEquals(13, s.syncChanges(admin, 2, 10).events.single().changes.size)
+    }
+
+    @Test
+    fun aMoveThatClashesIsSkippedWhole() = runBlocking<Unit> {
+        val s = service()
+        s.submit(admin, "Add soup", listOf(Change.UpsertRecipe(soup)))
+        fun meal(id: String, day: String) = PlanEntry(id, day, "dinner", MealSource.FromRecipe("soup"), listOf(Attendee("thomas")))
+        s.submit(admin, "Plan", listOf(Change.UpsertPlanEntry(meal("tue", "2026-11-03"))))
+        val base = s.store.lastSeq
+        s.syncPush(admin, SyncPush("ande-phone", base, listOf(SyncBatch("Change Tuesday", "2026-10-20T10:00:00Z", listOf(Change.UpsertPlanEntry(meal("tue", "2026-11-03").copy(occasionId = "lunch")))))))
+        val move = listOf(Change.DeletePlanEntry("tue"), Change.UpsertPlanEntry(meal("wed", "2026-11-04")))
+        val r = s.syncPush(admin, SyncPush("thomas-phone", base, listOf(SyncBatch("Move", "2026-10-20T09:00:00Z", move))))
+        assertEquals("server", r.conflicts.single().winner)
+        assertEquals(listOf("tue"), s.snapshot.data.plan.map { it.id }, "the meal isn't on both days")
+    }
 }

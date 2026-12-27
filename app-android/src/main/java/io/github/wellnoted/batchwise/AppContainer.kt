@@ -58,6 +58,11 @@ class AppContainer(context: Context) {
 
     fun syncConfigured() = !store.meta(SyncClient.META_URL).isNullOrBlank() && !store.meta(SyncClient.META_TOKEN).isNullOrBlank()
 
+    /** Called each time the app comes into view. */
+    fun onOpened() {
+        Thread { runCatching { if (syncConfigured()) SyncWorker.opened(app) } }.start()
+    }
+
     /** Called once per process start. */
     fun onStart() {
         // Store names typed on this phone in earlier builds become synced stores.

@@ -161,6 +161,90 @@ class UnknownChangeKindTest {
         client.sync()
         assertEquals(2, accepted.size, "and nothing is sent after that")
     }
+
+    /** A server that doesn't know homemade beans, with other people's changes in its feed. */
+    private class OlderServer : SyncTransport {
+        var upToDate = false
+        var seq = 1
+        val accepted = mutableListOf<Pair<Long, String>>()
+        val feed = mutableListOf<String>()
+
+        fun other(changes: String) {
+            seq++
+            feed += """{"seq": $seq, "id": "e$seq", "at": "2026-12-01T20:00:00Z", "actorName": "other", "deviceId": "other", "summary": "Other", "changes": $changes}"""
+        }
+
+        override fun get(path: String): String {
+            if (!path.startsWith("/sync/changes")) return "{}"
+            val after = Regex("after=(\\d+)").find(path)!!.groupValues[1].toLong()
+            val events = feed.filter { AppJson.parseToJsonElement(it).jsonObject["seq"]!!.jsonPrimitive.content.toLong() > after }
+            return """{"lastSeq": $seq, "events": [${events.joinToString(",")}]}"""
+        }
+
+        override fun post(path: String, body: String): String {
+            if (!upToDate && "set_homemade_beans" in body) throw SyncHttpException(400, "HTTP 400 from /sync/push: unknown kind")
+            val o = AppJson.parseToJsonElement(body).jsonObject
+            val applied = o["batches"]!!.jsonArray.map { b ->
+                accepted += o["baseSeq"]!!.jsonPrimitive.content.toLong() to b.jsonObject["summary"]!!.jsonPrimitive.content
+                seq++
+                feed += """{"seq": $seq, "id": "e$seq", "at": "2026-12-01T21:00:00Z", "actorName": "me", "deviceId": "phone-1", "summary": "Mine", "changes": ${b.jsonObject["changes"]}}"""
+                seq
+            }
+            return """{"applied": $applied, "conflicts": [], "lastSeq": $seq}"""
+        }
+    }
+
+    private fun syncedStore() = memoryStore().apply {
+        commit("People", listOf(Change.UpsertPerson(Person("a", "A", kcalOverride = 2000.0))))
+        markPushed(outbox(10).map { it.localId to 1L })
+        setMeta(SyncClient.META_LAST_SEQ, "1")
+    }
+
+    @Test
+    fun aChangeThisPhoneKnowsAndTheServerDoesntHoldsOnlyItselfAndStillPulls() {
+        val store = syncedStore()
+        val server = OlderServer().apply { other("""[{"kind": "set_time_zone", "zone": "America/Phoenix"}]""") }
+        store.commit("Dislikes", listOf(Change.SetDislikes(listOf("olives"))))
+        store.commit("Beans", listOf(Change.SetHomemadeBeans(true)))
+        store.commit("Person", listOf(Change.UpsertPerson(Person("b", "B", kcalOverride = 1800.0))))
+        val client = SyncClient(store, server, "phone-1")
+        val report = client.sync()
+        assertEquals(listOf("Dislikes", "Person"), server.accepted.map { it.second })
+        assertEquals("America/Phoenix", store.household()!!.timeZone, "what others changed still arrives")
+        assertEquals(listOf("Beans"), store.outbox(10).map { it.summary })
+        assertTrue(report.conflicts.any { "1 change is waiting" in it && "Update the server" in it }, report.conflicts.toString())
+
+        // Another person's change to the same thing arrives while it waits.
+        server.other("""[{"kind": "set_homemade_beans", "on": false}]""")
+        client.sync()
+        assertEquals(2, server.accepted.size, "nothing is sent twice")
+
+        server.upToDate = true
+        val last = client.sync()
+        assertEquals(1L to "Beans", server.accepted.last(), "compared from where this phone was when it was made")
+        assertEquals(0L, store.outboxSize())
+        assertTrue(store.household()!!.homemadeBeans, "the server took this phone's, so this phone ends with it too")
+        assertTrue(last.conflicts.isEmpty(), last.conflicts.toString())
+        client.sync()
+        assertEquals(3, server.accepted.size)
+    }
+
+    @Test
+    fun laterChangesToTheSameThingWaitBehindAHeldOne() {
+        val store = syncedStore()
+        val server = OlderServer()
+        val bean = Change.SetHomemadeBeans(true)
+        store.commit("Beans", listOf(bean, Change.SetDislikes(listOf("olives"))))
+        store.commit("Dislikes", listOf(Change.SetDislikes(listOf("olives", "kale"))))
+        store.commit("Zone", listOf(Change.SetTimeZone("America/Phoenix")))
+        val client = SyncClient(store, server, "phone-1")
+        client.sync()
+        assertEquals(listOf("Zone"), server.accepted.map { it.second })
+        server.upToDate = true
+        client.sync()
+        assertEquals(listOf("Zone", "Beans", "Dislikes"), server.accepted.map { it.second }, "in the order they were made")
+        assertEquals(listOf("olives", "kale"), store.household()!!.dislikes)
+    }
 }
 
 /** A phone that joins by snapshot already has the household's Eaten marks; it mustn't send them all back. */
