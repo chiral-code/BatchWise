@@ -65,6 +65,8 @@ val sqliteNatives by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("sqlite-natives"))
 }
 tasks.withType<Test>().configureEach {
+    // Robolectric fetches its Android jar itself, and Maven Central turns CI machines away often enough to fail the build.
+    systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
     dependsOn(sqliteNatives)
     val os = System.getProperty("os.name").lowercase().let { if (it.startsWith("windows")) "windows" else if (it.startsWith("mac")) "osx" else "linux" }
     val cpu = if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "arm64" else "x64"
