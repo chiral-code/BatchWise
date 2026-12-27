@@ -65,6 +65,7 @@ import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.server.BackupException
 import io.github.wellnoted.batchwise.server.BatchWiseService
+import io.github.wellnoted.batchwise.server.ListCheckBody
 import io.github.wellnoted.batchwise.server.ServerBackups
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ServerVersion
@@ -904,6 +905,10 @@ fun Application.batchWiseModule(
                 if (service.snapshot.data.extras.none { it.id == id }) throw NotFoundException("list item")
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove an item from the list", listOf(Change.DeleteExtraItem(id))))
             }
+            // What's checked off a list. Every phone and browser of the household shows the same.
+            post("/lists/checks") {
+                call.respondJson(HttpStatusCode.OK, service.checkOff(call.principal, call.receiveJson(ListCheckBody.serializer())))
+            }
             // ---- Kroger: status, store pick, account connection and cart ----
             get("/kroger/status") {
                 service.requireRead(call.principal, Domain.LISTS)
@@ -1024,7 +1029,7 @@ fun Application.batchWiseModule(
                 requireAdmin(call.principal)
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 100
                 val undone = service.store.auditIndex.mapNotNull { it.undoOf }.toSet()
-                val events = service.store.readAudit(limit).map { AuditView.of(it, it.id in undone) }
+                val events = service.store.history(limit).map { AuditView.of(it, it.id in undone) }
                 call.respondJson(HttpStatusCode.OK, events, ListSerializer(AuditView.serializer()))
             }
             post("/audit/{id}/undo") {

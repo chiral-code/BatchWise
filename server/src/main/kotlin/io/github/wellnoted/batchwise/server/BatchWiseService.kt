@@ -304,6 +304,22 @@ data class PlanShoppingList(
     val problems: List<PlanProblem>,
     /** About the list as a whole, e.g. meals left out because they're already cooked. */
     val notes: List<String> = emptyList(),
+    /** The keys of the items someone has checked off, and of the bought ones that were put away since. */
+    val checked: Set<String> = emptySet(),
+    val putAway: Set<String> = emptySet(),
+)
+
+/** The body of `POST /api/lists/checks`: check [items] (their keys) off the list for [from]..[to], or uncheck them. */
+@Serializable
+data class ListCheckBody(
+    val from: String,
+    val to: String,
+    val items: List<String>,
+    val checked: Boolean = true,
+    /** The trip whose list it is, or null for the household's. */
+    val trip: String? = null,
+    /** Record them as put away after shopping, rather than as bought. */
+    val putAway: Boolean = false,
 )
 
 /** The body of create_plan and `POST /api/plan/generate`. Give [days], or [from] and [to]. */
@@ -1589,7 +1605,18 @@ class BatchWiseService(
         ).copy(homeCooked = beans.lines)
         val cooked = if (subtractInventory) planned.count { it.cookedOn != null } else 0
         val notes = (if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()) + (if (subtractInventory) picked.notes(to) else emptyList())
-        return PlanShoppingList(list, problems, notes)
+        val key = CartPushes.listKey(from, to, scope.tripId)
+        return PlanShoppingList(list, problems, notes, s.data.listChecks[key].orEmpty(), s.data.listChecks[CartPushes.putAwayKey(key)].orEmpty())
+    }
+
+    /** Checks items off a shopping list, or unchecks them, for the whole household. */
+    suspend fun checkOff(principal: Principal, body: ListCheckBody): SubmitResult {
+        requireIsoDate(body.from)
+        requireIsoDate(body.to)
+        require(body.items.none { it.isBlank() }) { "an item's key is blank" }
+        val key = CartPushes.listKey(body.from, body.to, scope(body.trip).tripId)
+        val change = Change.SetListCheck(if (body.putAway) CartPushes.putAwayKey(key) else key, body.items, body.checked)
+        return submit(principal, Change.SetListCheck.SUMMARY, listOf(change))
     }
 
     /**
