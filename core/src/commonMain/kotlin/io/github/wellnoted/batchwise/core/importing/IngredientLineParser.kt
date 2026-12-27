@@ -14,8 +14,8 @@ object IngredientLineParser {
         '⅖' to "2/5", '⅗' to "3/5", '⅘' to "4/5", '⅙' to "1/6", '⅚' to "5/6", '⅛' to "1/8",
         '⅜' to "3/8", '⅝' to "5/8", '⅞' to "7/8",
     )
-    /** "1 1/2", "1/2", "1,000", "1,5" (a decimal comma), "1.5" or "2". */
-    private const val NUM = """\d+\s+\d+/\d+|\d+/\d+|\d{1,3}(?:,\d{3})+(?![\d,])|\d+,\d{1,2}(?![\d,])|\d+(?:\.\d+)?"""
+    /** "1 1/2", "1 and 1/2", "1/2", "1,000", "1,5" (a decimal comma), "1.5", ".5" or "2". */
+    private const val NUM = """\d+\s+(?:(?:and|&|\+)\s+)?\d+/\d+|\d+/\d+|\d{1,3}(?:,\d{3})+(?![\d,])|\d+,\d{1,2}(?![\d,])|\d+(?:\.\d+)?|\.\d+"""
     private val QUANTITY = Regex("""^($NUM)(?:\s*(?:-|–|to)\s*($NUM))?\s*""")
 
     /** The size of a can written without brackets: "14.5 oz" in "1 14.5 oz can tomatoes". */
@@ -98,7 +98,7 @@ object IngredientLineParser {
     }
 
     private fun number(s: String): Double {
-        val parts = s.trim().split(Regex("\\s+"))
+        val parts = s.trim().split(Regex("""\s+(?:(?:and|&|\+)\s+)?"""))
         return parts.sumOf { p ->
             when {
                 '/' in p -> p.substringBefore('/').toDouble() / p.substringAfter('/').toDouble()
