@@ -162,7 +162,7 @@ class PhoneBackups(
             if (done.auditId != null || changed) remember(LastRestore(clock().toString(), offer.info.createdAt, done.auditId, phone = before.takeIf { changed }))
         }
         // The restore is done; if it can't be fetched now, the next sync brings it.
-        runCatching { client.sync(photoBudgetMs = 0) }
+        runCatching { client.sync() }
         return Restored(done.auditId != null, done.photosMissing)
     }
 
@@ -269,7 +269,7 @@ class PhoneBackups(
             val client = server() ?: throw BackupProblem(NO_SERVER)
             asking("that change") { client.undoOnServer(last.auditId) }
             store.atomically { last.phone?.let(::setPhoneData); store.setMeta(META_RESTORED, "") }
-            runCatching { client.sync(photoBudgetMs = 0) }
+            runCatching { client.sync() }
             return
         }
         try {
