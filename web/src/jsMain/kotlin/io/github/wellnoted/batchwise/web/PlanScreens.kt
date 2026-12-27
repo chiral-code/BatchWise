@@ -540,7 +540,7 @@ private fun CreatePlanDialog(model: PlanModel, household: Household, onClose: ()
                     Li {
                         Div(attrs = { classes("grow") }) {
                             P { Text(c.title + if (c.fresh) " · fresh" else "") }
-                            P(attrs = { classes("small", "muted") }) { Text("${c.occasion} · ${c.days.joinToString { Week.label(it) }} · ${c.people.mapNotNull { names[it] }.joinToString()}") }
+                            P(attrs = { classes("small", "muted") }) { Text("${c.occasion} · ${Week.list(c.days)} · ${c.people.mapNotNull { names[it] }.joinToString()}") }
                         }
                         if (applied && c.alternatives.isNotEmpty()) {
                             Select(attrs = {

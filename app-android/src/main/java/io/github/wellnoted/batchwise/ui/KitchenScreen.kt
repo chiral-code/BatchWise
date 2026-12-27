@@ -801,7 +801,7 @@ private fun ItemSheet(r: Kitchen.Row, today: String, areas: List<StorageArea>, c
                 Text("Use by", style = MaterialTheme.typography.labelLarge)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(r.useBy.date?.let { LocalDate.parse(it) }?.let { d -> Dates.day(d) + if (d.year != Dates.today().year) " ${d.year}" else "" } ?: "Not known")
+                        Text(r.useBy.date?.let { LocalDate.parse(it) }?.let { d -> Dates.day(d) + if (d.year != Dates.today().year) ", ${d.year}" else "" } ?: "Not known")
                         Text(basisText(r), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = { picking = true }) { Text("Change") }

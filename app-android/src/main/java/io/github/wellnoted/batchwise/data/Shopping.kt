@@ -78,9 +78,9 @@ class RangeList(
     /** Every aisle on this list plus the usual ones, for "Move to aisle". */
     fun aisles(): List<String> = (AISLES + list.items.map { it.section }).filter { it.isNotBlank() && it != "Other" }.distinct().sorted()
 
-    /** [format] shows a quantity in the phone's measurement system. */
-    fun amount(i: ListItem, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String =
-        listOfNotNull(i.needed?.let { format(buyable(it)) }?.ifEmpty { null }, pack(i)).joinToString(" → ")
+    /** [need] says how much of an item is needed, such as in the phone's measurement system. */
+    fun amount(i: ListItem, need: (ListItem) -> String? = ::exactNeed): String =
+        listOfNotNull(need(i)?.ifEmpty { null }, pack(i)).joinToString(" → ")
 
     /** "buy 2 × Great Value rice · $3.48", when the item is mapped to a product. */
     fun pack(i: ListItem): String? {
@@ -89,14 +89,14 @@ class RangeList(
         return "buy $n × ${product.name}" + (Money.itemCents(i)?.let { " · ${Money.format(it)}" } ?: "")
     }
 
-    fun asText(markdown: Boolean, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String = buildString {
+    fun asText(markdown: Boolean, need: (ListItem) -> String? = ::exactNeed): String = buildString {
         appendLine(if (markdown) "# Shopping list, $from to $to" else "Shopping list, $from to $to")
         appendLine()
         grouped().forEach { (store, sections) ->
             appendLine(if (markdown) "## $store" else store.uppercase())
             sections.forEach { (section, items) ->
                 appendLine(if (markdown) "### $section" else "$section:")
-                items.forEach { i -> appendLine((if (markdown) "- [ ] " else "- ") + i.name + amount(i, format).let { if (it.isEmpty()) "" else ", $it" }) }
+                items.forEach { i -> appendLine((if (markdown) "- [ ] " else "- ") + i.name + amount(i, need).let { if (it.isEmpty()) "" else ", $it" }) }
             }
             appendLine()
         }
@@ -125,6 +125,9 @@ class RangeList(
 
         /** Ticks for what's been put away after shopping, kept beside the list's own ticks. */
         fun putAwayKey(listKey: String) = "away:$listKey"
+
+        /** What an item's recipes add up to, in the unit they use. The shopping list shows it as it's bought instead. */
+        fun exactNeed(i: ListItem): String? = i.needed?.let { AmountFormat.format(buyable(it)) }
 
         /** A need as it's bought: counted things round up to whole ones (2 limes, not 1.9). */
         fun buyable(q: Quantity): Quantity =

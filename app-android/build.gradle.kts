@@ -39,6 +39,9 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // The screen tests draw the app with its own theme, strings and food database.
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.maxHeapSize = "2g" }
     }
 }
 
@@ -52,6 +55,20 @@ sqldelight {
             packageName.set("io.github.wellnoted.batchwise.db")
         }
     }
+}
+
+// Android loads the bundled SQLite from the APK. The screen tests run on the JVM, which needs the library's desktop build.
+val sqliteForTests: Configuration by configurations.creating
+val sqliteNatives by tasks.registering(Sync::class) {
+    from(sqliteForTests.elements.map { jars -> jars.map { zipTree(it) } })
+    include("natives/**")
+    into(layout.buildDirectory.dir("sqlite-natives"))
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(sqliteNatives)
+    val os = System.getProperty("os.name").lowercase().let { if (it.startsWith("windows")) "windows" else if (it.startsWith("mac")) "osx" else "linux" }
+    val cpu = if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "arm64" else "x64"
+    jvmArgs("-Djava.library.path=" + layout.buildDirectory.dir("sqlite-natives/natives/${os}_$cpu").get().asFile)
 }
 
 dependencies {
@@ -88,6 +105,10 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
+    sqliteForTests("androidx.sqlite:sqlite-bundled-jvm:${libs.versions.androidx.sqlite.get()}@jar")
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     testImplementation(kotlin("test-junit"))
     testImplementation(libs.junit)
     testImplementation(libs.sqldelight.sqlite.driver)

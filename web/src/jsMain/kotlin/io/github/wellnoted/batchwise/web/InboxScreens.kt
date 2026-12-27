@@ -20,7 +20,7 @@ import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.Ul
 import kotlin.js.Date
 
-/** "Sun 1 Nov, 7:42 pm" in this browser's time zone. */
+/** "Sun, Nov 1, 7:42 PM" in this browser's time zone. */
 internal fun whenText(iso: String): String {
     val d = Date(iso)
     if (d.getTime().isNaN()) return iso

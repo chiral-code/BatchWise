@@ -255,7 +255,7 @@ object Kitchen {
         "name" -> "automatic, from its name"
         "food" -> "automatic, from its food"
         "kind" -> "automatic, from the kind of food"
-        else -> "automatic, not recognised"
+        else -> "automatic, not recognized"
     }
 
     /** The change that puts [itemId] in category [categoryId], or back to the automatic one with null. */

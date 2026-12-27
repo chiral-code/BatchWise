@@ -154,16 +154,43 @@ fun Gap(w: Int = 8) = androidx.compose.foundation.layout.Spacer(Modifier.width(w
 
 object Dates {
     val ISO: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
-    private val DAY = DateTimeFormatter.ofPattern("EEE d MMM")
-    private val SHORT = DateTimeFormatter.ofPattern("d MMM")
+    private val DAY = DateTimeFormatter.ofPattern("EEE, MMM d")
+    private val LONG = DateTimeFormatter.ofPattern("EEEE, MMM d")
+    private val LISTED = DateTimeFormatter.ofPattern("EEE MMM d")
+    private val SHORT = DateTimeFormatter.ofPattern("MMM d")
+    private val AT = DateTimeFormatter.ofPattern("EEE, MMM d, HH:mm")
+    private val ISO_IN_TEXT = Regex("""\b\d{4}-\d{2}-\d{2}\b""")
 
     fun today(): LocalDate = LocalDate.now()
     fun monday(d: LocalDate): LocalDate = d.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+    /** "Sun, Dec 27". */
     fun day(d: LocalDate): String = DAY.format(d)
+
+    /** "Sunday, Dec 27". */
+    fun long(d: LocalDate): String = LONG.format(d)
+
+    /** "Dec 27". */
     fun short(d: LocalDate): String = SHORT.format(d)
+
+    /** "Sun Dec 27, Mon Dec 28": without a comma inside each day, so the ones between days are clear. */
+    fun list(days: List<LocalDate>): String = days.joinToString { LISTED.format(it) }
+
+    /** "Sun, Dec 27, 14:05" on this phone's clock. */
+    fun at(t: java.time.Instant): String = AT.format(t.atZone(java.time.ZoneId.systemDefault()))
+
+    /** [text] with its yyyy-MM-dd dates as [day] says them, for summaries written into the history. */
+    fun readable(text: String): String = ISO_IN_TEXT.replace(text) { m -> runCatching { day(parse(m.value)) }.getOrDefault(m.value) }
     fun parse(s: String): LocalDate = LocalDate.parse(s)
-    fun range(from: LocalDate, to: LocalDate) = "${short(from)} – ${short(to)}"
+
+    /** "Dec 21 – 27", or "Dec 28 – Jan 3" when the month changes. */
+    fun range(from: LocalDate, to: LocalDate) =
+        "${short(from)} – ${if (from.year == to.year && from.month == to.month) to.dayOfMonth.toString() else short(to)}"
 }
+
+/** Whether this phone's text is large enough that things side by side no longer fit, so they go one above the other. */
+@Composable
+internal fun largeText(): Boolean = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
 
 /** Members first, in household order. */
 fun Household.members() = people.filter { it.kind == PersonKind.MEMBER }

@@ -119,7 +119,7 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
                                 if (p.restrictions.isNotEmpty()) add(p.restrictions.joinToString { it.rule.name })
                                 if (p.balancing.enabled) add("balancing on")
                                 if (p.child) add("child")
-                                if (p.tripId != null) add(if (p.kind == PersonKind.MEMBER) "travelling" else "on a trip")
+                                if (p.tripId != null) add(if (p.kind == PersonKind.MEMBER) "traveling" else "on a trip")
                             }.joinToString(" · "))
                         }
                     }
@@ -161,7 +161,7 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
         }
         Div(attrs = { classes("row") }) {
             Button(attrs = { classes("chip"); if (tripId == null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, false) } } }) { Text("At home") }
-            Button(attrs = { classes("chip"); if (tripId != null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, true) } } }) { Text("Travelling") }
+            Button(attrs = { classes("chip"); if (tripId != null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, true) } } }) { Text("Traveling") }
         }
         if (trip != null && trip.travelers.singleOrNull()?.id == p.id && trip.guests.isNotEmpty()) {
             P(attrs = { classes("small", "muted") }) {
@@ -169,11 +169,11 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
             }
         }
         if (trip != null) {
-            H3 { Text("Travelling with") }
+            H3 { Text("Traveling with") }
             val companions = Trips.companions(h, p.id)
             val joinable = Trips.joinable(h, p.id)
             if (companions.isEmpty() && joinable.isEmpty()) {
-                P(attrs = { classes("small", "muted") }) { Text("Nobody else has travel mode on. When they do, you can say you're travelling together.") }
+                P(attrs = { classes("small", "muted") }) { Text("Nobody else has travel mode on. When they do, you can say you're traveling together.") }
             } else {
                 Div(attrs = { classes("row") }) {
                     companions.forEach { c ->
@@ -215,7 +215,7 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
             }
             val saved = h.people.filter { it.kind == PersonKind.FRIEND && it.tripId == null }
             if (saved.isNotEmpty()) {
-                P(attrs = { classes("small", "muted") }) { Text("Or bring someone you've travelled with before:") }
+                P(attrs = { classes("small", "muted") }) { Text("Or bring someone you've traveled with before:") }
                 Div(attrs = { classes("row") }) {
                     saved.forEach { f ->
                         Button(attrs = { classes("chip"); if (model.busy) disabled(); onClick { scope.launch { tripId?.let { model.addSavedGuest(it, f) } } } }) { Text(f.name) }

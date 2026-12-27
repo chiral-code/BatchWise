@@ -89,12 +89,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
-private val WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
 /** The settings icons' circle colours: one per kind of setting, the same in light and dark. */
 internal object Tint {
@@ -370,7 +367,7 @@ fun HouseholdSettingsScreen(onBack: () -> Unit, go: SettingsNav) {
                             Text(
                                 "${p.dailyKcal().roundToInt()} kcal · ${p.macroProfile.name} · ${h.dayTemplates.firstOrNull { it.id == (h.schedules[p.id]?.defaultTemplateId ?: "standard") }?.name ?: "Standard"}" +
                                     (if (p.restrictions.isNotEmpty()) " · " + p.restrictions.joinToString { it.rule.name } else "") +
-                                    if (p.tripId != null) " · travelling" else "",
+                                    if (p.tripId != null) " · traveling" else "",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -480,7 +477,7 @@ fun DisplaySettingsScreen(onBack: () -> Unit, go: SettingsNav) {
     SettingsPage(SettingsCategory.Display.title, onBack) {
         item {
             SettingsGroup {
-                SettingRow(Icons.Filled.Palette, Tint.Teal, "Appearance", "Light or dark, accent colour, background, and colours set by hand", go.appearance)
+                SettingRow(Icons.Filled.Palette, Tint.Teal, "Appearance", "Light or dark, accent color, background, and colors set by hand", go.appearance)
                 GroupDivider()
                 SettingRow(Icons.Filled.Accessibility, Tint.Blue, "Accessibility", "Text size, high contrast, bold text, bigger tap areas and less motion", go.accessibility)
             }
@@ -768,7 +765,7 @@ fun HistoryScreen(onBack: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text(e.summary, style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            WHEN.format(Instant.parse(e.at)) + (if (e.localId in undone) " · undone" else ""),
+                            Dates.at(Instant.parse(e.at)) + (if (e.localId in undone) " · undone" else ""),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

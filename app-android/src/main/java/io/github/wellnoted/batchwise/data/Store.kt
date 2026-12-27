@@ -383,6 +383,13 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         return recentChanges(50).firstOrNull { !it.pushed && it.undoOf == null && it.localId !in undone }
     }
 
+    /**
+     * [latestUndoable] among changes to what's planned: meals, planned drinks and portions. Later changes to the
+     * kitchen or the household don't come first, so undoing from the plan leaves those alone.
+     */
+    fun latestPlanChange(): LoggedBatch? =
+        q.latestPlanChange().executeAsOneOrNull()?.let { LoggedBatch(it.local_id, it.at, it.summary, it.pushed != 0L, it.undo_of) }
+
     fun recentChanges(limit: Long): List<LoggedBatch> =
         q.recentChanges(limit).executeAsList().map { LoggedBatch(it.local_id, it.at, it.summary, it.pushed != 0L, it.undo_of) }
 

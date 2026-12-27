@@ -1,5 +1,7 @@
 package io.github.wellnoted.batchwise.ui
 
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.data.EntryView
 import io.github.wellnoted.batchwise.data.Planning
 import java.time.LocalDate
@@ -30,6 +32,25 @@ class DayAndWeekTextTest {
         assertEquals("2,300 kcal planned", plannedText(2300.2, 2300.0, gone = false))
         assertEquals("1,925 kcal planned", plannedText(1925.0, 2300.0, gone = true), "nothing is left to plan on a day that's over")
         assertEquals("1,925 kcal planned", plannedText(1925.0, 0.0, gone = false))
+    }
+
+    @Test
+    fun datesPutTheMonthFirst() {
+        val sunday = LocalDate.parse("2026-12-27")
+        assertEquals("Sun, Dec 27", Dates.day(sunday))
+        assertEquals("Sunday, Dec 27", Dates.long(sunday))
+        assertEquals("Dec 21 – 27", Dates.range(LocalDate.parse("2026-12-21"), sunday))
+        assertEquals("Dec 28 – Jan 3", Dates.range(LocalDate.parse("2026-12-28"), LocalDate.parse("2027-01-03")))
+        assertEquals("Dec 27 – Dec 27", Dates.range(sunday, sunday.plusYears(1)), "the same month of another year")
+        assertEquals("Sun Dec 27, Mon Dec 28", Dates.list(listOf(sunday, sunday.plusDays(1))))
+    }
+
+    @Test
+    fun aChangeReadsAsWords() {
+        val home = Household(people = listOf(Person("p1", "Quillon", kcalOverride = 2000.0)))
+        assertEquals("Remove stew from Sun, Dec 27 for Quillon", readableChange("Remove stew from 2026-12-27 for p1", home))
+        assertEquals("Create plan", readableChange("Create plan", home))
+        assertEquals("Soup 2026-99-99 for p1", readableChange("Soup 2026-99-99 for p1", null), "what isn't a date or a person stays")
     }
 
     @Test

@@ -348,6 +348,13 @@ SELECT undo_of FROM change_log WHERE undo_of IS NOT NULL;
 recentChanges:
 SELECT local_id, at, summary, pushed, undo_of FROM change_log ORDER BY local_id DESC LIMIT ?;
 
+latestPlanChange:
+SELECT local_id, at, summary, pushed, undo_of FROM change_log
+WHERE pushed = 0 AND undo_of IS NULL
+  AND (keys LIKE '%"plan:%' OR keys LIKE '%"drink:%' OR keys LIKE '%"portion:%')
+  AND local_id NOT IN (SELECT undo_of FROM change_log WHERE undo_of IS NOT NULL)
+ORDER BY local_id DESC LIMIT 1;
+
 unpushed:
 SELECT local_id, at, summary, changes_json FROM change_log WHERE pushed = 0 ORDER BY local_id LIMIT ?;
 

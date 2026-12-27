@@ -191,7 +191,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                         val all = open.isNotEmpty() && open.all { it in days }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                when (w) { 0 -> "This week"; 1 -> "Next week"; else -> "${Dates.short(monday)} – ${Dates.short(monday.plusDays(6))}" },
+                                when (w) { 0 -> "This week"; 1 -> "Next week"; else -> Dates.range(monday, monday.plusDays(6)) },
                                 Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                             )
                             if (open.isNotEmpty()) TextButton(onClick = { if (all) days.removeAll(open) else open.filter { it !in days }.forEach(days::add) }) {
@@ -303,7 +303,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                     Card {
                         ToggleRow("Keep meals already planned", keepExisting) { keepExisting = it }
                         HorizontalDivider()
-                        ToggleRow("Favourites first", favoritesFirst) { favoritesFirst = it }
+                        ToggleRow("Favorites first", favoritesFirst) { favoritesFirst = it }
                         HorizontalDivider()
                         ToggleRow("Quick recipes only (30 min or less)", quickOnly) { quickOnly = it }
                         HorizontalDivider()
@@ -326,7 +326,7 @@ fun CreatePlanScreen(onClose: () -> Unit, onDone: () -> Unit, onEditPerson: (Str
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             (dayOccasions.firstOrNull { it.first == ch.occasionId }?.second ?: ch.occasionId) + " · " +
-                                                ch.days.joinToString { Dates.day(Dates.parse(it)) } + if (ch.fresh) " · made fresh" else "",
+                                                Dates.list(ch.days.map(Dates::parse)) + if (ch.fresh) " · made fresh" else "",
                                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                                         )
                                         Text(ch.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)

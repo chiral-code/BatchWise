@@ -223,7 +223,7 @@ class SettingsModel(private val api: BatchWiseApi) {
     }
 
     suspend fun setTravel(p: Person, on: Boolean) =
-        trip(if (on) "${p.name} is travelling" else "${p.name} is home") { h -> if (on) TripChanges.start(h, p.id) else TripChanges.leave(h, p.id) }
+        trip(if (on) "${p.name} is traveling" else "${p.name} is home") { h -> if (on) TripChanges.start(h, p.id) else TripChanges.leave(h, p.id) }
 
     suspend fun travelWith(p: Person, other: Person) = trip("${p.name} travels with ${other.name}") { TripChanges.travelWith(it, p.id, other.id) }
 

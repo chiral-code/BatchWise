@@ -43,6 +43,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,6 +79,8 @@ private object Routes {
     fun cook(recipeIds: List<String>, from: String? = null, to: String? = null) = "cook?recipes=${q(recipeIds.joinToString(","))}&from=${q(from)}&to=${q(to)}"
     const val DETAIL = "recipe/{id}?date={date}&occasion={occasion}&entry={entry}&pickDate={pickDate}&pickOccasion={pickOccasion}&replacing={replacing}&pickPerson={pickPerson}&quick={quick}"
     const val ALL = "recipes/all"
+    const val SECTION = "recipes/section/{section}/{kind}"
+    fun section(t: SectionTarget) = "recipes/section/${t.section.name}/${t.kind.name}"
     const val PICK = "pick?date={date}&occasion={occasion}&replacing={replacing}&person={person}"
     const val IMPORT = "import"
     const val REVIEW = "review"
@@ -277,6 +280,7 @@ fun BatchWiseApp() {
                         nav.navigate(Routes.detail(id, today, occasion, pick = PickTarget(today, occasion), quick = true))
                     },
                     onSearch = { nav.navigate(Routes.ALL) },
+                    onViewAll = { nav.navigate(Routes.section(it)) },
                     onImport = { nav.navigate(Routes.IMPORT) },
                     onCreatePlan = { nav.navigate(Routes.CREATE_PLAN) },
                 )
@@ -291,6 +295,10 @@ fun BatchWiseApp() {
             }
             composable(Routes.ALL) {
                 RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() })
+            }
+            composable(Routes.SECTION) { e ->
+                val t = SectionTarget(RecipeSection.valueOf(e.arg("section")!!), MealCategory.valueOf(e.arg("kind")!!))
+                RecipesScreen(pick = null, onOpen = { nav.navigate(Routes.detail(it)) }, onImport = { nav.navigate(Routes.IMPORT) }, onBack = { nav.popBackStack() }, only = t)
             }
             composable(Routes.PICK) { e ->
                 val t = PickTarget(e.arg("date")!!, e.arg("occasion")!!, e.arg("replacing"), e.arg("person"))

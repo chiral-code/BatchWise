@@ -97,7 +97,7 @@ object Planning {
                 days == 0L -> "today"
                 days == 1L -> "tomorrow"
                 days in 2..6 -> d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
-                else -> DateTimeFormatter.ofPattern("EEE d MMM").format(d)
+                else -> DateTimeFormatter.ofPattern("EEE, MMM d").format(d)
             }
         }
         return moved.joinToString(". ") { m ->

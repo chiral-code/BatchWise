@@ -171,7 +171,7 @@ fun PrepSessionScreen(recipeIds: List<String>, from: String, to: String, onBack:
                         }
                         Text(
                             r.shares.joinToString(" · ") { sh -> "${household.person(sh.personId)?.name ?: sh.personId} ${sh.containers}×" } +
-                                " · " + r.entries.map { Dates.day(Dates.parse(it.date)) }.distinct().joinToString(),
+                                " · " + Dates.list(r.entries.map { Dates.parse(it.date) }.distinct()),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         r.lines.forEach { l ->

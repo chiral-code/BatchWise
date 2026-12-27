@@ -337,7 +337,7 @@ fun RecipeDetailScreen(
                 Text(m.recipe.title, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
 
                 // Action row: favorite, calories, plan.
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, itemVerticalAlignment = Alignment.CenterVertically) {
                     ActionTile(if (m.favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite") {
                         scope.launch(Dispatchers.IO) { c.store.setFavorite(m.recipe.id, !m.favorite) }
                     }
@@ -434,8 +434,8 @@ fun RecipeDetailScreen(
 
                 // Ingredients for everyone's portions.
                 HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Ingredients", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                    Text("Ingredients", style = MaterialTheme.typography.titleLarge)
                     SingleChoiceSegmentedButtonRow {
                         WeightUnits.entries.forEachIndexed { i, u ->
                             SegmentedButton(m.units == u, { scope.launch(Dispatchers.IO) { WeightUnits.set(c.store, u) } }, SegmentedButtonDefaults.itemShape(i, 2)) {
@@ -823,7 +823,10 @@ private fun PersonNutrients(p: AttendeePortion, m: DetailModel, precise: Boolean
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (largeText()) {
+                MacroPie(n, Modifier.size(104.dp))
+                MacroLegend(n, Modifier.fillMaxWidth())
+            } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 MacroPie(n, Modifier.size(if (mine) 104.dp else 88.dp))
                 MacroLegend(n, Modifier.weight(1f))
             }

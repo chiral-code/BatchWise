@@ -106,9 +106,11 @@ On Windows, use `gradlew.bat` in place of `./gradlew`. Run the tests with:
 
 ```sh
 ./gradlew :core:jvmTest                  # shared engine: scaling, nutrition, planning, lists, importers
-./gradlew :app-android:testDebugUnitTest # the Android app's logic
+./gradlew :app-android:testDebugUnitTest # the Android app's logic and screens
 ./gradlew :server:test                   # the optional server: REST, MCP, auth, proposals
 ```
+
+The app's tests also draw its main screens on an ordinary phone, a narrow phone and one with large text. They fail when a word is split, cut off or off the screen, and save the pictures in `app-android/build/reports/screens`.
 
 CI ([`android.yml`](.github/workflows/android.yml), [`ci.yml`](.github/workflows/ci.yml)) runs these on every push.
 
@@ -133,7 +135,7 @@ Design and format documentation lives in [`docs/`](docs):
 
 ## Privacy
 
-BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode,. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run.
+BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode, or asking the assistant, which uses the AI service you set up. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run.
 
 ## Data
 

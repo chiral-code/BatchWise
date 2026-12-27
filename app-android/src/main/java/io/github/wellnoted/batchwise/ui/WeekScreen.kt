@@ -64,6 +64,8 @@ import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.ThisPhone
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.data.LoggedBatch
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -88,23 +90,37 @@ fun WeekScreen(
     var showGone by rememberSaveable { mutableStateOf(false) }
     val monday = LocalDate.parse(mondayText)
     val sunday = monday.plusDays(6)
-    val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestUndoable() }
+    val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestPlanChange()?.let { it to readableChange(it.summary, store.household()) } }
     // Drinks are each person's own: the count is this phone's person's.
     val drinks by rememberQuery(mondayText) { PlannedDrinks.perDay(store, monday.toString(), sunday.toString(), ThisPhone.personId(store)) }
     val thisWeek = monday == Dates.monday(Dates.today())
+    var undoing by remember { mutableStateOf<Pair<LoggedBatch, String>?>(null) }
+    undoing?.let { (change, says) ->
+        // Says what will be undone first: the change may have been made on another day, week or screen.
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { undoing = null },
+            title = { Text("Undo this change?") },
+            text = { Text("The last change to the plan was:\n\n$says") },
+            confirmButton = {
+                TextButton(onClick = {
+                    undoing = null
+                    scope.launch {
+                        val msg = withContext(Dispatchers.IO) {
+                            runCatching { c.store.undo(change.localId); "Undone" }.getOrElse { (it as? UndoRefused)?.message ?: "Couldn't undo" }
+                        }
+                        context.toast(msg)
+                    }
+                }) { Text("Undo") }
+            },
+            dismissButton = { TextButton(onClick = { undoing = null }) { Text("Cancel") } },
+        )
+    }
 
     ScreenScaffold(
         if (thisWeek) "This week" else Dates.range(monday, sunday),
         actions = {
             val u = data?.second
-            IconButton(enabled = u != null, onClick = {
-                if (u != null) scope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        runCatching { c.store.undo(u.localId); "Undone: ${u.summary}" }.getOrElse { (it as? UndoRefused)?.message ?: "Couldn't undo" }
-                    }
-                    context.toast(msg)
-                }
-            }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo ${u?.summary ?: ""}") }
+            IconButton(enabled = u != null, onClick = { undoing = u }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo the last change to the plan") }
         },
         inbox = true,
         floating = {
@@ -166,6 +182,13 @@ fun WeekScreen(
     }
 }
 
+/** A change's [summary] as a person reads it: "Remove Chili from Sun, Dec 27 dinner", with a name in place of an id. */
+internal fun readableChange(summary: String, household: Household?): String {
+    val named = household?.people.orEmpty().firstOrNull { summary.endsWith(" for ${it.id}") }
+        ?.let { summary.removeSuffix(it.id) + it.name } ?: summary
+    return Dates.readable(named)
+}
+
 /** The days of the week from [monday] that are over, when it's the week [today] is in. Another week shows whole. */
 internal fun goneDays(monday: LocalDate, today: LocalDate): List<LocalDate> =
     if (Dates.monday(today) != monday) emptyList() else (0L..6L).map { monday.plusDays(it) }.filter { it < today }
@@ -218,7 +241,8 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(Modifier.weight(1f).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RecipeThumb(first.imagePath, 40)
+                        // Large text needs the picture's room for the title's words.
+                        if (!largeText()) RecipeThumb(first.imagePath, 40)
                         Text(
                             first.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                             fontWeight = if (on) FontWeight.SemiBold else null,
@@ -266,7 +290,7 @@ private fun DaySection(
     val sorted = entries.sortedBy { e -> occasions.indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(dayTitle(day).let { if (it == Dates.day(day)) java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM").format(day) else it },
+            Text(dayTitle(day).let { if (it == Dates.day(day)) Dates.long(day) else it },
                 Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             // Only days with drinks get the count; it opens the day with its drinks showing.
             if (drinks > 0) Row(

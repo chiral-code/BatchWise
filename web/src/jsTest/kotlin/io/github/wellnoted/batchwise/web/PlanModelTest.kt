@@ -37,8 +37,9 @@ class PlanModelTest {
         assertEquals("2026-10-26", Week.monday("2026-11-01"))
         assertEquals("2026-11-02", Week.monday("2026-11-02"))
         assertEquals(7, Week.days("2026-10-26").size)
-        assertEquals("Sun 1 Nov", Week.label("2026-11-01"))
-        assertEquals("Thu 1 Jan", Week.label("1970-01-01"))
+        assertEquals("Sun, Nov 1", Week.label("2026-11-01"))
+        assertEquals("Thu, Jan 1", Week.label("1970-01-01"))
+        assertEquals("Sun Nov 1, Mon Nov 2", Week.list(listOf("2026-11-01", "2026-11-02")))
     }
 
     @Test

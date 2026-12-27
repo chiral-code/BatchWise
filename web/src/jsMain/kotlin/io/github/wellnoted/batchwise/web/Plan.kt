@@ -110,8 +110,13 @@ object Week {
     private val names = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
     private val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-    /** "Mon 3 Nov". */
-    fun label(date: String): String = "${names[weekday(date)]} ${date.substring(8).trimStart('0')} ${months[date.substring(5, 7).toInt() - 1]}"
+    /** "Mon, Nov 3". */
+    fun label(date: String): String = "${names[weekday(date)]}, ${monthDay(date)}"
+
+    /** "Mon Nov 3, Tue Nov 4": without a comma inside each day, so the ones between days are clear. */
+    fun list(dates: List<String>): String = dates.joinToString { "${names[weekday(it)]} ${monthDay(it)}" }
+
+    private fun monthDay(date: String) = "${months[date.substring(5, 7).toInt() - 1]} ${date.substring(8).trimStart('0')}"
 }
 
 // ---- The plan screen's state ----

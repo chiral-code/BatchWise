@@ -74,6 +74,7 @@ import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.Money
 import io.github.wellnoted.batchwise.data.RangeList
@@ -144,7 +145,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     var confirmReset by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<String?>(null) }
     var units by remember { mutableStateOf(WeightUnits.GRAMS) }
-    val fmt: (Quantity) -> String = { Measures.amount(it, units) }
+    val need: (ListItem) -> String? = { i -> i.needed?.let { Measures.buying(it, i.neededGrams, units) } }
     var puttingAway by remember { mutableStateOf<List<ListItem>?>(null) }
     val tripId by rememberQuery { store.myScope().tripId }
     val rangeKey = RangeList.listKey(fromText, toText, tripId)
@@ -181,7 +182,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         val l = built?.shown ?: return
         val send = Intent(Intent.ACTION_SEND).setType(if (markdown) "text/markdown" else "text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Shopping list ${l.from} to ${l.to}")
-            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, fmt))
+            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, need))
         context.startActivity(Intent.createChooser(send, "Share shopping list"))
     }
 
@@ -413,7 +414,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                             AisleCard(section) {
                                 items.forEach { i ->
                                     ItemRow(
-                                        i, i.needed?.let { fmt(RangeList.buyable(it)) }.orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
+                                        i, need(i).orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
                                         onCheck = { on -> check(l, i, on) },
                                         onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
                                     )
@@ -449,7 +450,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     }
 
     puttingAway?.let { items ->
-        PutAwayDialog(items, fmt, onDismiss = { puttingAway = null }) { chosen ->
+        PutAwayDialog(items, need, onDismiss = { puttingAway = null }) { chosen ->
             puttingAway = null
             val listKey = built?.full?.key ?: return@PutAwayDialog
             scope.launch {
@@ -724,7 +725,7 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
     val kroger = item.storeId == "kroger"
     var link by remember { mutableStateOf(item.product?.sku ?: "") }
     var name by remember { mutableStateOf(item.product?.name ?: item.name) }
-    var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { io.github.wellnoted.batchwise.core.scaling.AmountFormat.decimal(it) } ?: "") }
+    var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { AmountFormat.decimal(it) } ?: "") }
     var price by remember { mutableStateOf(item.product?.priceCents?.let { Money.format(it).removePrefix("$") } ?: "") }
     var unit by remember { mutableStateOf(item.product?.packageQuantity?.unit ?: item.needed?.unit ?: MeasureUnit.OZ) }
     var unitMenu by remember { mutableStateOf(false) }
@@ -853,7 +854,7 @@ internal fun BuyAtDialog(
 
 /** After shopping: what was bought goes into the kitchen, each where it usually goes. Tapping a line leaves out what isn't food or isn't staying. */
 @Composable
-private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
+private fun PutAwayDialog(items: List<ListItem>, need: (ListItem) -> String?, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
     var keep by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -868,7 +869,7 @@ private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDi
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // What the list asked for reads better than "1" of a pack.
-                        Text(listOfNotNull((i.needed ?: Purchases.fromListItem(i).quantity)?.let { fmt(RangeList.buyable(it)) }, i.name).joinToString(" "), Modifier.weight(1f))
+                        Text(listOfNotNull(need(i) ?: Purchases.fromListItem(i).quantity?.let(AmountFormat::format), i.name).joinToString(" "), Modifier.weight(1f))
                         PickedTick(on)
                     }
                 }
