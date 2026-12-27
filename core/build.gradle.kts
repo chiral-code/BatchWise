@@ -11,7 +11,7 @@ kotlin {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
     }
     // Node only runs the tests, and the Kotlin Gradle plugin fetches it. Building needs no Node.
-    js(IR) {
+    js {
         nodejs()
     }
 
