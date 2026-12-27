@@ -86,7 +86,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    var dateText by rememberSaveable { mutableStateOf(Dates.today().toString()) }
+    var dateText by rememberShownDate(rememberToday())
     var personId by rememberSaveable { mutableStateOf<String?>(null) }
     val date = LocalDate.parse(dateText)
     val view by rememberQuery(dateText) { PlanView.build(store, catalog, dateText, dateText) }

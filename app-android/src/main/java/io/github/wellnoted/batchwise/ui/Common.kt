@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -186,6 +187,46 @@ object Dates {
     /** "Dec 21 – 27", or "Dec 28 – Jan 3" when the month changes. */
     fun range(from: LocalDate, to: LocalDate) =
         "${short(from)} – ${if (from.year == to.year && from.month == to.month) to.dayOfMonth.toString() else short(to)}"
+}
+
+/** Today's date, which moves on at midnight and when the app comes back into view on a later day. */
+@Composable
+fun rememberToday(): LocalDate {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var today by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(Dates.today()) }
+    androidx.compose.runtime.DisposableEffect(context, owner) {
+        val clock = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: android.content.Intent) { today = Dates.today() }
+        }
+        val filter = android.content.IntentFilter(android.content.Intent.ACTION_TIME_TICK).apply {
+            addAction(android.content.Intent.ACTION_TIME_CHANGED)
+            addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        val resumed = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_START) today = Dates.today() }
+        context.registerReceiver(clock, filter)
+        owner.lifecycle.addObserver(resumed)
+        onDispose {
+            context.unregisterReceiver(clock)
+            owner.lifecycle.removeObserver(resumed)
+        }
+    }
+    return today
+}
+
+/**
+ * The date a screen shows, as text. It opens on [current] (today, or this week's Monday) and follows it when the date
+ * moves on, unless another date was chosen: that one stays.
+ */
+@Composable
+fun rememberShownDate(current: LocalDate): androidx.compose.runtime.MutableState<String> {
+    val shown = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(current.toString()) }
+    var was by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(current.toString()) }
+    androidx.compose.runtime.LaunchedEffect(current) {
+        if (shown.value == was) shown.value = current.toString()
+        was = current.toString()
+    }
+    return shown
 }
 
 /** Whether this phone's text is large enough that things side by side no longer fit, so they go one above the other. */

@@ -84,7 +84,7 @@ fun WeekScreen(
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var mondayText by rememberSaveable { mutableStateOf(Dates.monday(Dates.today()).toString()) }
+    var mondayText by rememberShownDate(Dates.monday(rememberToday()))
     var mainsOnly by rememberSaveable { mutableStateOf(false) }
     // This week's days before today, folded into one row until it's tapped.
     var showGone by rememberSaveable { mutableStateOf(false) }
