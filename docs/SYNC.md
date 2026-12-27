@@ -230,6 +230,40 @@ your edit from 9:00 was replaced".
 
 A device's own earlier pushes never conflict with it.
 
+## Shopping-list check-offs
+
+What's checked off a shopping list is the household's, so two people in the
+store see what the other has picked up.
+
+- `set_list_check` (`list`, `items`, `checked`) checks items or unchecks them.
+  Each item is a record of its own (`check:<list>:<item>`). Checks never count
+  as conflicts: if two people touch the same item, the last to reach the server
+  stands.
+- A list is its dates, plus the trip if it's a travel party's:
+  `2026-10-19..2026-10-25`. Phones showing different dates keep separate
+  check-offs. `away:<list>` holds what was put away in the kitchen, so nobody
+  is asked to put it away again.
+- While a list is on screen, a phone syncs its records every 5 seconds, and at
+  once after a check. After a failure it waits longer, up to a minute. A
+  browser reloads the list when it sees a check go by.
+- Check-offs are in the change feed like any other change, but the history
+  screens leave them out.
+- The first time a phone syncs after updating, it sends the check-offs it had
+  for lists that haven't ended yet.
+
+**Update the server before the phones.** A server from before `set_list_check`
+doesn't know the change, so a newer phone's check-offs wait until it's updated.
+
+## Several households on one phone
+
+A phone has one household of its own. It can also join others for their shopping
+lists only (Shopping, then + beside the lists). Each has its own database,
+server address and device token on the phone, so nothing of one reaches another.
+Removing one deletes its copy and its token.
+
+**My list**, a person's own list, is kept on the phone and in the phone's
+backups. It isn't sent to any server.
+
 ## Why this is enough for now, and what's next
 
 - Whole-record last-writer-wins is right for recipes, plan entries and people,
@@ -239,9 +273,7 @@ A device's own earlier pushes never conflict with it.
     clocks (HLC) only changes how `at` is produced, not the protocol.
   - **Merging counters** is done for inventory (`adjust_inventory` and the
     other mergeable changes). A whole-item edit (`upsert_inventory_item`)
-    still conflicts with anything else that touched the item. Shopping-list
-    checkoffs live on the device for now and will sync as their own small
-    records.
+    still conflicts with anything else that touched the item.
   - **Log growth.** The feed is the full history. A device that's been offline
     for a very long time should just take a fresh snapshot. A future
     `GET /api/sync/changes` can answer "snapshot required" once old events are
