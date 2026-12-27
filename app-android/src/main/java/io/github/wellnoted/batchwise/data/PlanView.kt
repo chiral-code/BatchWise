@@ -11,6 +11,7 @@ import io.github.wellnoted.batchwise.core.macros.MacroTarget
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.BalanceResult
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.scaling.rounded
 
 /** One planned meal as the Day and Week screens show it. */
@@ -23,8 +24,8 @@ class EntryView(
     /** Each attendee's rounded portion, or null when the recipe can't be portioned yet. */
     val portions: Map<String, Nutrients?>,
     /**
-     * True on the first day a recipe appears in the range: that's when it's
-     * cooked ("Prep & Eat"). Later days eat the leftovers ("Eat").
+     * True on the day its batch is cooked ("Prep & Eat"), worked out by [CookDays].
+     * Later days eat the leftovers ("Eat").
      */
     val cookDay: Boolean,
     /**
@@ -99,7 +100,8 @@ class PlanView(
             val eatenNow = store.eaten(from, to)
             val calc = if (balances.isEmpty()) PlanCalculator(household, store::recipe, catalog, plan = raw)
             else io.github.wellnoted.batchwise.core.planning.Balancing.calculator(household, store::recipe, catalog, balances, raw)
-            val firstDay = raw.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapValues { (_, es) -> es.minOf { it.date } }
+            val (first, last) = CookDays.window(from, to)
+            val cookDays = CookDays.of(store.scopedPlanEntries(first, last), store::recipe)
             val views = raw.map { e ->
                 val recipeId = (e.source as? MealSource.FromRecipe)?.recipeId
                 val recipe = recipeId?.let(store::recipe)
@@ -116,11 +118,10 @@ class PlanView(
                     e, recipeId,
                     recipe?.title ?: (e.source as? MealSource.External)?.name ?: "Missing recipe",
                     recipeId?.let(store::imagePath), recipe?.prepMinutes, portions,
-                    // Once cooked, the day it was cooked; until then, the first day it's planned in view.
-                    // Made fresh: cooked on every day it's eaten. Otherwise, once cooked, the day it was cooked; until then the first day in view.
+                    // Once cooked, the day it was cooked; until then the day its batch is planned for. Made fresh: every day it's eaten.
                     // Ready to eat counts as its own day too, so it never shows as a leftover.
                     cookDay = recipeId != null && (recipe?.prep?.onTheDay == true ||
-                        (e.cookedOn?.let { it == e.date } ?: (firstDay[recipeId] == e.date))),
+                        cookDays[e.id] == e.date),
                     logged = external != null,
                     readyToEat = recipe?.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.READY_TO_EAT,
                     batchShares = if (ep == null || inventory.isEmpty()) emptyMap() else e.attendees.mapNotNull { a ->

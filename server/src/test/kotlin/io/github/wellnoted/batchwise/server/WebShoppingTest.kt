@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.server
 
 import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.IsoDates
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
@@ -71,5 +72,26 @@ class WebShoppingTest {
             assertEquals(HttpStatusCode.OK, putAway.status, putAway.bodyAsText())
             assertTrue(store.snapshot.data.inventory.any { it.foodId == "beans" })
         }
+    }
+
+    @Test
+    fun theListLeavesOutPastMealsAndBuysABatchWhole() = runBlocking<Unit> {
+        val service = BatchWiseService(FileStore(Files.createTempDirectory("bw-batch-shop")))
+        val today = service.today()
+        fun day(n: Int) = IsoDates.plusDays(today, n)
+        val people = listOf(Attendee("thomas"))
+        service.submit(Principal.admin("setup", "setup"), "seed", listOf(
+            Change.UpsertFood(Food("beans", "Black beans", Nutrients(kcal = 130.0, proteinG = 8.0, carbsTotalG = 23.0), storeSection = "Canned")),
+            Change.UpsertRecipe(Recipe("chili", "Bean chili", 4.0, listOf(RecipeIngredient("Black beans", "beans", 800.0, MeasureUnit.G, role = Role.PROTEIN)))),
+            Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)),
+            Change.UpsertPlanEntry(PlanEntry.ofRecipe(day(-2), "dinner", "chili", people)),
+        ))
+        service.swapPlanChunk(Principal.admin("setup", "setup"), listOf(day(1), day(2), day(3)), "dinner", listOf("thomas"), "chili")
+        fun sources(from: Int, to: Int) = service.shoppingList(day(from), day(to)).list.items.singleOrNull { it.foodId == "beans" }?.sources?.size ?: 0
+
+        assertEquals(3, sources(-2, 1), "the batch cooked tomorrow, whole, without the meal two days ago")
+        assertEquals(2, service.shoppingList(day(-2), day(1)).notes.size)
+        assertEquals(0, sources(2, 5), "it's on the list its cook day is on")
+        assertEquals(1, sources(-3, -1), "dates all past keep their meals")
     }
 }

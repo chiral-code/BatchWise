@@ -2,7 +2,9 @@ package io.github.wellnoted.batchwise.ui
 
 import android.net.Uri
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Kitchen
@@ -12,6 +14,7 @@ import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -30,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -202,14 +206,21 @@ fun BatchWiseApp() {
                             if (n > 0) BadgedBox(badge = { Badge { Text("$n") } }) { Icon(dest.icon, contentDescription = "$n waiting for approval") }
                             else Icon(dest.icon, contentDescription = null)
                         },
-                        label = { Text(dest.label) },
+                        // One line at any text size: a long label shrinks instead of breaking mid-word.
+                        label = {
+                            Text(
+                                dest.label, maxLines = 1, softWrap = false,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = MaterialTheme.typography.labelMedium.fontSize),
+                            )
+                        },
                     )
                 }
             }
         },
     ) { padding ->
       CompositionLocalProvider(LocalOpenInbox provides { nav.navigate(Routes.INBOX) { launchSingleTop = true } }) {
-       Column(Modifier.padding(padding)) {
+       // The bars' room is taken here, so the screens' own top bars don't leave it a second time.
+       Column(Modifier.padding(padding).consumeWindowInsets(padding)) {
         // Timers running anywhere show here, on every screen.
         RunningTimersStrip()
         NavHost(nav, startDestination = start, modifier = Modifier.weight(1f)) {

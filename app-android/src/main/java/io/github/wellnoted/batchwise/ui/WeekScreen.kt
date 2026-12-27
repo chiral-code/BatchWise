@@ -259,14 +259,14 @@ private fun DaySection(
 private fun WeekMealRow(e: EntryView, v: PlanView, occasions: List<Pair<String, String>>, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onRemove: (EntryView) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val label = occasions.firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
-    // The first member's portion, as meal-prep apps usually show it; the detail screen has everyone's.
-    val kcal = e.entry.attendees.firstNotNullOfOrNull { e.kcalFor(it.personId) }
+    // This phone's person's portion, as the Day screen shows it, or the first one's when they aren't eating it.
+    val kcal = ThisPhone.first(e.entry.attendees, v.me) { it.personId }.firstNotNullOfOrNull { e.kcalFor(it.personId) }
     Row(Modifier.fillMaxWidth().clickable { onOpenEntry(e) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(64.dp)) { RecipeThumb(e.imagePath, 64) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "$label · " + (kcal?.let { "$it cal" } ?: "not portioned") + if (!e.cookDay) " · leftover" else "",
+                    "$label · " + (kcal?.let { "$it kcal" } ?: "not portioned") + if (!e.cookDay) " · leftover" else "",
                     // The text gives way, not the avatars.
                     Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

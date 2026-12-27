@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.planning.MealMoves
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.state.EatenMark
@@ -42,7 +43,7 @@ object Planning {
      */
     fun saveAll(store: Store, planned: List<PlanEntry>, title: String, replacing: String? = null, today: IsoDate = LocalDate.now().toString()): Placed {
         if (planned.isEmpty()) return Placed(null, emptyList())
-        val entries = withFreeIds(store, planned, replacing)
+        val entries = CookDays.asBatch(withFreeIds(store, planned, replacing), store::recipe)
         val label = if (entries.size == 1) "${entries[0].date} ${entries[0].occasionId}" else "${entries.size} days"
         return place(store, entries, "Plan $title for $label", replacing, today)
     }

@@ -30,7 +30,9 @@ import io.github.wellnoted.batchwise.core.inventory.InventoryMigration
 import io.github.wellnoted.batchwise.core.inventory.HomemadeBeans
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.UpcomingPrep
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
+import io.github.wellnoted.batchwise.core.planning.MealsToBuy
 import io.github.wellnoted.batchwise.core.planning.PlanPantry
 import io.github.wellnoted.batchwise.core.planning.PlannedLeftover
 import io.github.wellnoted.batchwise.core.planning.PlanGenerator
@@ -1453,7 +1455,7 @@ class BatchWiseService(
         require(people.isNotEmpty()) { "no people given" }
         val recipe = recipe(recipeId)
         val ids = people.distinct().sorted()
-        val entries = days.map(::requireIsoDate).distinct().sorted().map { d -> PlanEntry.ofRecipe(d, occasionId, recipe.id, ids.map { Attendee(it) }) }
+        val entries = days.map(::requireIsoDate).distinct().sorted().map { d -> PlanEntry.ofRecipe(d, occasionId, recipe.id, ids.map { Attendee(it) }) }.let { CookDays.asBatch(it) { recipe } }
         // Anyone of these people already planned in a slot under another grouping is moved out of it, as set_meal would.
         val replaced = snapshot.data.plan.filter { e ->
             e.date in entries.map { it.date } && e.occasionId == occasionId && e.attendees.any { it.personId in ids } && entries.none { it.id == e.id }
@@ -1500,13 +1502,17 @@ class BatchWiseService(
      * The list for meals planned from [from] to [to], plus hand-added items
      * and regulars running low. With [subtractInventory], what's at home
      * offsets recipe needs (see core InventoryStock) and meals already cooked
-     * are left out, since their ingredients are used.
+     * are left out, since their ingredients are used. So are meals on days already gone, and a batch is
+     * bought whole with the dates it's cooked on (see core [MealsToBuy]).
      */
     fun shoppingList(from: IsoDate, to: IsoDate, subtractInventory: Boolean = true, scope: PlanScope = PlanScope.Home): PlanShoppingList {
         val s = snapshot
         val problems = mutableListOf<PlanProblem>()
         val planned = plan(from, to, scope)
-        val entries = if (subtractInventory) planned.filter { it.cookedOn == null } else planned
+        val (first, last) = CookDays.window(from, to)
+        val recipes = s.library.recipes.associateBy { it.id }
+        val picked = MealsToBuy.pick(plan(first, last, scope), from, to, today(), recipes::get, s.data.eaten.map { it.entryId }.toSet())
+        val entries = if (subtractInventory) picked.meals else planned
         // A trip is away from the household's kitchen: its list is its meals and its own hand-added items, with nothing
         // taken off for what's at home, and none of the household's hand-added items or regulars.
         val atHome = scope == PlanScope.Home
@@ -1520,8 +1526,8 @@ class BatchWiseService(
         val list = ShoppingListBuilder(catalog).build(
             beans.demands, s.data.household.routing, stock, s.data.household.products, subtractInventory = subtractInventory,
         ).copy(homeCooked = beans.lines)
-        val cooked = planned.size - entries.size
-        val notes = if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()
+        val cooked = if (subtractInventory) planned.count { it.cookedOn != null } else 0
+        val notes = (if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()) + (if (subtractInventory) picked.notes(to) else emptyList())
         return PlanShoppingList(list, problems, notes)
     }
 

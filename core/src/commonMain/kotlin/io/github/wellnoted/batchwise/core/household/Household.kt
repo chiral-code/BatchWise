@@ -118,11 +118,21 @@ data class PlanEntry(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val tripId: String? = null,
+    /**
+     * The day its batch is planned to be cooked: meals of one recipe with the same day are one cook, eaten
+     * over their days. Set when a batch is planned (Create plan, or one recipe added to several days). Null
+     * for a meal planned on its own, whose cook day is worked out from the meals around it
+     * ([io.github.wellnoted.batchwise.core.planning.CookDays]). [cookedOn] says when it really was cooked.
+     * Left out of the JSON while null, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cookOn: IsoDate? = null,
 ) {
     init {
         require(weight > 0 && weight.isFinite()) { "a meal's weight is more than 0" }
         requireIsoDate(date)
         cookedOn?.let(::requireIsoDate)
+        cookOn?.let(::requireIsoDate)
     }
 
     /** Cooked ahead, so it's eaten from a container rather than straight from the pan. */

@@ -121,7 +121,7 @@ private fun ShopLine(model: ShoppingModel, l: ListLine, store: String, household
             Input(InputType.Checkbox, attrs = { checked(done); onChange { model.toggle(l.key) } })
             Div {
                 P { Text(l.name) }
-                val detail = listOfNotNull(l.buy ?: l.need, l.atHome.joinToString().takeIf { it.isNotEmpty() }, l.notes.joinToString().takeIf { it.isNotEmpty() }).joinToString(" · ")
+                val detail = listOfNotNull(l.buy ?: l.need, (l.atHome - l.notes.toSet()).joinToString().takeIf { it.isNotEmpty() }, l.notes.joinToString().takeIf { it.isNotEmpty() }).joinToString(" · ")
                 if (detail.isNotEmpty()) P(attrs = { classes("small", "muted") }) { Text(detail) }
                 if (l.pantryCheck) Span(attrs = { classes("chip") }) { Text("Check the pantry first") }
             }

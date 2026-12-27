@@ -164,11 +164,13 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         UndoBus.offer("Removed ${i.name}", undo)
     }
 
-    val built by rememberQuery(fromText, toText, selected) {
-        val full = RangeList.build(store, catalog, fromText, toText)
+    // Off, meals already past and batches bought before stay off the list.
+    var everything by rememberSaveable(rangeKey) { mutableStateOf(false) }
+    val built by rememberQuery(fromText, toText, selected, everything) {
+        val full = RangeList.build(store, catalog, fromText, toText, everything = everything)
         // A recipe taken off the plan drops out of the selection.
         val ids = selected.filter { id -> full.recipes.any { it.id == id } }.toSet()
-        val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids)
+        val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids, everything = everything)
         units = WeightUnits.of(store)
         Built(full, shown, store.checkedItems(full.key), store.checkedItems(RangeList.putAwayKey(full.key)))
     }
@@ -376,6 +378,9 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                         Text("${away.size} bought", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         androidx.compose.material3.FilledTonalButton(onClick = { puttingAway = away }) { Text("Put away") }
                     }
+                }
+                if (b.full.leftOut > 0 || b.full.after > 0 || everything) item(key = "meals-bought-for") {
+                    MealsBoughtFor(b.full, everything) { everything = it }
                 }
                 l.selected?.let { ids ->
                     item {
@@ -692,7 +697,8 @@ private fun ItemRow(
             )
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             // What's in the kitchen that didn't cover it: "1 opened at home", "running low at home".
-            i.atHome.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
+            // A regular that's low says the same in its own note, so it's left to that.
+            (i.atHome - i.notes.toSet()).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             i.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
         if (((onMap != null || onRoute != null) && i.foodId != null) || (onRemove != null && handAdded)) {
@@ -871,4 +877,19 @@ private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDi
         confirmButton = { TextButton(onClick = { onPut(items.filter { it.key in keep }) }) { Text("Put away") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
     )
+}
+
+/** Which meals the list buys for when that isn't simply the ones on its dates, and the switch to buy for all of them. */
+@Composable
+private fun MealsBoughtFor(l: RangeList, everything: Boolean, onEverything: (Boolean) -> Unit) {
+    fun meals(n: Int) = "$n meal${if (n == 1) "" else "s"}"
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            if (everything) Text("Includes meals already past or bought for before.", style = MaterialTheme.typography.bodySmall, color = muted)
+            else if (l.leftOut > 0) Text("Left out: ${meals(l.leftOut)} already past or bought for before.", style = MaterialTheme.typography.bodySmall, color = muted)
+            if (l.after > 0) Text("Includes ${meals(l.after)} after ${Dates.day(LocalDate.parse(l.to))}, from batches cooked by then.", style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+        if (everything || l.leftOut > 0) TextButton(onClick = { onEverything(!everything) }) { Text(if (everything) "Leave out" else "Include") }
+    }
 }

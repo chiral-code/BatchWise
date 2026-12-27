@@ -28,9 +28,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -95,15 +92,13 @@ fun RecipesHome(onOpen: (String) -> Unit, onQuickAdd: (String, String) -> Unit, 
             "Meal prep friendly" to pool.filter { "meal-prep" in it.tags }.shuffledStable(kind.ordinal + 7),
         ).filter { it.second.isNotEmpty() }
 
-        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 24.dp)) {
+        // Room to scroll the last lines out from under Create plan.
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 96.dp)) {
             item {
-                // One connected bar of meal tabs. Labels never wrap, so "Lunch/Dinner" stays whole.
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    MealCategory.entries.forEachIndexed { i, k ->
-                        SegmentedButton(
-                            kind == k, { kind = k }, SegmentedButtonDefaults.itemShape(i, MealCategory.entries.size),
-                            icon = {},
-                        ) { Text(k.label, maxLines = 1, softWrap = false) }
+                // Each as wide as its label, and the row scrolls, so "Lunch/Dinner" stays whole at any text size.
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(MealCategory.entries, key = { it.name }) { k ->
+                        FilterChip(kind == k, { kind = k }, label = { Text(k.label, maxLines = 1, softWrap = false) })
                     }
                 }
             }

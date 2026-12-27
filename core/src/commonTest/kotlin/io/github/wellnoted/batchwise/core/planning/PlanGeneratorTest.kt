@@ -91,6 +91,8 @@ class PlanGeneratorTest {
         // Saving is one batch of entries, replacing nothing it didn't plan.
         val saved = plan.changes().fold(Snapshot()) { s, c -> c.apply(s) }
         assertEquals(6 * 2, saved.data.plan.size)
+        // Each meal says which batch it's from.
+        plan.chunks.forEach { c -> assertEquals(c.days.map { c.days.first() }, c.days.map { d -> saved.data.plan.single { it.date == d && it.occasionId == c.occasionId }.cookOn }) }
         assertEquals("Create plan: 4 recipes over 6 days", plan.summary())
     }
 

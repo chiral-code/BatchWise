@@ -82,4 +82,42 @@ class ShoppingInventoryTest {
         assertEquals("usda:2", item.foodId)
         assertNull(line(store, catalog, "usda:2"), "what was bought covers the need")
     }
+
+    @Test
+    fun theListLeavesOutPastDaysAndBuysASundayBatchWhole() {
+        val (store, catalog) = setUp()
+        val people = listOf(Attendee("a"))
+        Planning.saveAll(store, listOf(sunday, "2026-11-02", "2026-11-03").map { Planning.entry(it, "lunch", "bowl", people) }, "Bowl")
+        fun grams(from: String, to: String, today: String, everything: Boolean = false) =
+            RangeList.build(store, catalog, from, to, everything = everything, today = today).list.items.firstOrNull { it.foodId == "usda:1" }?.neededGrams ?: 0.0
+
+        val batch = grams(sunday, sunday, today = sunday)
+        val dinner = grams(monday, monday, today = monday)
+        assertTrue(dinner > 0)
+        assertEquals(3 * grams("2026-11-02", "2026-11-02", today = "2026-12-01"), batch, 1.0, "all three days of the batch")
+
+        val list = RangeList.build(store, catalog, monday, sunday, today = "2026-10-30")
+        assertEquals(1, list.leftOut)
+        assertEquals(2, list.after)
+        assertEquals(batch, grams(monday, sunday, today = "2026-10-30"), 1.0, "Monday's dinner is past")
+        assertEquals(batch + dinner, grams(monday, sunday, today = "2026-10-30", everything = true), 1.0)
+        assertEquals(0.0, grams("2026-11-02", "2026-11-08", today = "2026-10-30"), "next week's list doesn't buy it again")
+    }
+
+    @Test
+    fun aRecipeWithNothingLeftToBuyIsntOnTheOverview() {
+        val (store, catalog) = setUp()
+        assertTrue(RangeList.build(store, catalog, monday, sunday, today = sunday).recipes.isEmpty())
+        assertEquals(listOf("bowl"), RangeList.build(store, catalog, monday, sunday, today = sunday, everything = true).recipes.map { it.id })
+    }
+
+    @Test
+    fun staplesUsedFromHomeKeepTheListsName() {
+        val (store, catalog) = setUp()
+        store.commit("Rice at home", listOf(Change.RouteFood("usda:2", Stores.HOME)))
+        val list = RangeList.build(store, catalog, monday, sunday)
+        assertEquals(list.list.onHand, list.fromHome.map { it.name })
+        assertEquals(listOf("White rice, cooked"), list.fromHome.map { it.name })
+        assertEquals("Chicken breast", list.list.items.single { it.foodId == "usda:1" }.name)
+    }
 }

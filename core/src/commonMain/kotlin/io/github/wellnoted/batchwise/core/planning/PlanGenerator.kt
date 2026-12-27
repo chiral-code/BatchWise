@@ -131,7 +131,7 @@ data class GeneratedPlan(
     val leftovers: List<PlannedLeftover> = emptyList(),
 ) {
     fun entries(): List<PlanEntry> =
-        chunks.flatMap { c -> c.days.map { d -> PlanEntry.ofRecipe(d, c.occasionId, c.recipeId, c.people.map { Attendee(it) }) } } +
+        chunks.flatMap { c -> c.days.map { d -> PlanEntry.ofRecipe(d, c.occasionId, c.recipeId, c.people.map { Attendee(it) }).copy(cookOn = c.days.min()) } } +
             leftovers.map { it.entry() }
 
     /** Saving the plan: one change per entry, to submit or commit as one undoable batch. */

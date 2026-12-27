@@ -110,4 +110,21 @@ class ViewsTest {
         assertEquals(810, e.kcalFor("thomas"), "per serving × 1.5 servings")
         assertEquals(810.0, view.eatenOn("thomas", today).kcal, 0.5)
     }
+
+    @Test
+    fun aDayAndItsWeekAgreeOnWhatIsCooked() {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, foods)
+        store.commit("People", listOf(Change.UpsertPerson(Person("a", "A", kcalOverride = 2200.0))))
+        store.commit("Recipe", listOf(Change.UpsertRecipe(Recipe("r1", "Bowl", 2.0, listOf(RecipeIngredient("Chicken", "usda:1", 400.0, MeasureUnit.G, role = Role.PROTEIN))))))
+        val week = (19..25).map { "2026-10-$it" }
+        // Two batches back to back, then one meal added on its own.
+        fun save(vararg days: Int) = Planning.saveAll(store, days.map { Planning.entry("2026-10-$it", "lunch", "r1", listOf(Attendee("a"))) }, "Bowl")
+        save(19, 20, 21); save(22, 23); save(25)
+
+        val asWeek = PlanView.build(store, catalog, week.first(), week.last()).entries.associate { it.entry.date to it.cookDay }
+        val asDays = week.flatMap { d -> PlanView.build(store, catalog, d, d).entries.map { d to it.cookDay } }.toMap()
+        assertEquals(asWeek, asDays)
+        assertEquals(setOf("2026-10-19", "2026-10-22"), asWeek.filterValues { it }.keys)
+    }
 }

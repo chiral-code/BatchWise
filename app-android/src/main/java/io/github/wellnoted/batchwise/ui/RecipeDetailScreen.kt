@@ -144,6 +144,8 @@ private class DetailModel(
     /** Members who eat this recipe this week, or everyone with one portion each when it isn't planned. */
     val week: List<PersonWeek>,
     val planned: Boolean,
+    /** The occasions it's planned at this week. */
+    val plannedAt: Set<String>,
     val units: WeightUnits,
     /** "Ande (Milk allergy): Greek yogurt" for each person whose restrictions this recipe breaks. */
     val conflicts: List<String>,
@@ -169,7 +171,8 @@ private class DetailModel(
 }
 
 
-private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String): DetailModel? {
+/** With [asked], [occasionId] was asked for rather than only being where a recipe with no meal starts. */
+private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: String, asked: Boolean): DetailModel? {
     val recipe = store.recipe(args.recipeId) ?: return null
     val household = store.household() ?: Household()
     val entry = args.entryId?.let { id -> store.planEntries(args.date ?: date, args.date ?: date).firstOrNull { it.id == id } }
@@ -188,13 +191,16 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
     val category = group?.category ?: MealCategory.of(recipe.tags, recipe.title)
     val drink = category == MealCategory.DRINK
     val portionable = PortionSolver.chooseBasis(resolved) != null && !drink
-    val portions = if (portionable) {
-        val attendees = entry?.attendees ?: party.map { Attendee(it.id) }
-        runCatching { calc.portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), attendees), problems) }.getOrNull()
-    } else null
-
     val planned = around
         .filter { (it.source as? MealSource.FromRecipe)?.recipeId == recipe.id }
+    // The meal it was opened from is sized as it is on the plan. Anything else is one portion at the occasion shown,
+    // without this recipe's own meals there: they'd each take a part of the target from the other.
+    val preview = if (!portionable) null
+    else if (entry != null) runCatching { calc.portions(entry, problems) }.getOrNull()
+    else runCatching {
+        io.github.wellnoted.batchwise.data.Balance.calculator(store, catalog, household, plan = around - planned.toSet())
+            .portions(PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipe.id), party.map { Attendee(it.id) }), problems)
+    }.getOrNull()
     val fresh = recipe.prep == io.github.wellnoted.batchwise.core.recipe.PrepStyle.FRESH
     val viewed = entry ?: planned.firstOrNull { it.date == date && it.occasionId == occasionId }
     val week = if (drink) emptyList() else if (planned.isNotEmpty()) {
@@ -206,13 +212,16 @@ private fun AppContainer.loadDetail(args: DetailArgs, date: String, occasionId: 
             PersonWeek(w.personId, w.days, servings.roundToInt().coerceAtLeast(1), w.shown, w.parts, if (fresh) w.entries.firstOrNull()?.date else null)
         }
     } else {
-        io.github.wellnoted.batchwise.core.household.RecipeWeek.unplanned(portions?.portions.orEmpty()).map { PersonWeek(it.personId, it.days, 1, it.shown, it.parts) }
+        io.github.wellnoted.batchwise.core.household.RecipeWeek.unplanned(preview?.portions.orEmpty()).map { PersonWeek(it.personId, it.days, 1, it.shown, it.parts) }
     }
+    // Planned this week and opened from the library: the nutrients are the planned portions', the same as the calories at the top.
+    val ofWeek = if (entry == null && !asked && planned.isNotEmpty()) week.mapNotNull { it.portion } else emptyList()
+    val portions = if (ofWeek.isNotEmpty() && preview != null) preview.copy(portions = ofWeek) else preview
     val foods = resolved.lines.mapNotNull { it.food }
     return DetailModel(
         recipe, household, store.imagePath(recipe.id), recipe.id in store.favorites(), store.avatars(), resolved, entry, portions, problems,
         foods.flatMap { it.traits }.toSet(), foods.any { !it.traitsVerified && it.traits.isNotEmpty() },
-        monday, week, planned.isNotEmpty(),
+        monday, week, planned.isNotEmpty(), planned.map { it.occasionId }.toSet(),
         WeightUnits.of(store),
         party.flatMap { p ->
             p.restrictions.mapNotNull { r ->
@@ -252,6 +261,8 @@ fun RecipeDetailScreen(
     val scope = rememberCoroutineScope()
     var date by rememberSaveable { mutableStateOf(args.date ?: args.pick?.date ?: Dates.today().toString()) }
     var occasion by rememberSaveable { mutableStateOf(args.occasionId ?: args.pick?.occasionId ?: "dinner") }
+    // Opened for one occasion, or one was picked under Nutrients. Until then a planned recipe shows the portions it's planned at.
+    var asked by rememberSaveable { mutableStateOf(args.occasionId != null || args.pick != null) }
     var precise by rememberSaveable { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(args.pick != null) }
     var weighing by rememberSaveable { mutableStateOf(false) }
@@ -262,7 +273,7 @@ fun RecipeDetailScreen(
     var celebrating by rememberSaveable { mutableStateOf(false) }
     var eating by rememberSaveable { mutableStateOf(false) }
 
-    val model by rememberQuery(args, date, occasion) { loadDetail(args, date, occasion) }
+    val model by rememberQuery(args, date, occasion, asked) { loadDetail(args, date, occasion, asked) }
     val m = model
 
     // Back from Cooking Mode with the recipe finished: a batch gets a cheer and the weigh-the-batch dialog below; one portion asks to eat it now.
@@ -332,8 +343,8 @@ fun RecipeDetailScreen(
                     // This phone's person's portion, or the first one's.
                     // A drink: one serving of the recipe.
                     val kcal = if (m.isDrink) m.resolved.perServing.kcal.takeIf { it > 0 }?.roundToInt()
-                    // The same portion the days line and the ingredient list below use, when the recipe is planned this week.
-                    else ThisPhone.first(m.week.mapNotNull { it.portion }.ifEmpty { m.portions?.portions.orEmpty() }, m.me) { it.attendee.personId }.firstOrNull()
+                    // The same portion Nutrients shows below.
+                    else ThisPhone.first(m.portions?.portions.orEmpty().ifEmpty { m.week.mapNotNull { it.portion } }, m.me) { it.attendee.personId }.firstOrNull()
                         ?.let { it.rounded().nutrients.kcal.roundToInt() }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(kcal?.toString() ?: "—", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
@@ -480,7 +491,7 @@ fun RecipeDetailScreen(
                         when {
                             !m.planned -> "Not planned this week. Tap a day to add it."
                             w == null -> "${p.name} isn't eating this one"
-                            else -> "${p.name} eats ${kcal?.let { "$it cal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
+                            else -> "${p.name} eats ${kcal?.let { "$it kcal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}"
                         },
                         Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -491,7 +502,7 @@ fun RecipeDetailScreen(
                     DaysRow(m.avatar(w.personId), m.monday, w.days, null)
                     val kcal = w.portion?.let { it.rounded().nutrients.kcal.roundToInt() }
                     Text(
-                        "${m.household.person(w.personId)?.name ?: "A guest"} (guest) eats ${kcal?.let { "$it cal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}",
+                        "${m.household.person(w.personId)?.name ?: "A guest"} (guest) eats ${kcal?.let { "$it kcal" + (w.shownDate?.let { d -> " on ${Dates.day(Dates.parse(d))}" } ?: " a portion") } ?: "one portion a day"}, over ${w.days.size} day${if (w.days.size == 1) "" else "s"}",
                         Modifier.fillMaxWidth(), textAlign = TextAlign.End, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -599,8 +610,9 @@ fun RecipeDetailScreen(
                     Text("Nutrients", style = MaterialTheme.typography.titleLarge)
                     if (m.entry == null) {
                         Text("Portioned for", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val shown = if (asked || m.plannedAt.isEmpty()) setOf(occasion) else m.plannedAt
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            m.household.occasionsOn(date).forEach { (id, label) -> FilterChip(occasion == id, { occasion = id }, label = { Text(label) }) }
+                            m.household.occasionsOn(date).forEach { (id, label) -> FilterChip(id in shown, { occasion = id; asked = true }, label = { Text(label) }) }
                         }
                     }
                     ThisPhone.first(m.portions?.portions.orEmpty(), m.me) { it.attendee.personId }.forEach { p ->

@@ -1054,6 +1054,7 @@ class AgentTools(private val store: Store, private val catalog: AppCatalog, priv
             putJsonArray("checkYouHave") { l.pantry.forEach { add(it.name) } }
             putJsonArray("fromHome") { l.fromHome.forEach { add(it.name + (it.product?.let { p -> ": ${p.name}" } ?: "")) } }
             putJsonArray("problems") { l.problems.forEach { add(it) } }
+            if (l.notes.isNotEmpty()) putJsonArray("notes") { l.notes.forEach { add(it) } }
         }, "Built the shopping list $from to $to")
     }
 

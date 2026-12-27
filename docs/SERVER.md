@@ -796,7 +796,7 @@ The server lists only the tools a token's scopes allow.
 | `what_can_i_cook` | Ready and almost-ready recipes (one or two things missing), one per dish: ready first, then what uses up items going off, recently cooked ones later, then the quickest. Staples never count as missing. |
 | `record_cooking`, `weigh_batch`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
 | `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
-| `build_shopping_list` | Any date range (`trip` takes a trip id for that party's list: just its meals, nothing taken off for what's at home),  past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
+| `build_shopping_list` | Any date range (`trip` takes a trip id for that party's list: just its meals, nothing taken off for what's at home), minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out, and so are meals on days already past unless every date asked for is past. A batch (meals of one recipe with the same `cookOn`) is bought whole on the list its first day is on. `notes` says how many meals were left out or added. |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. `trip` puts them on that trip's own list (`list_extra_items` with `trip` shows it; without, the household's): the two never share items. |
 | `walmart_cart_links` | Add-to-cart links for the Walmart part of the list, with `lines` (sku, quantity in packages, `quantity_uncertain` when the count is a guess) and optional `quantities` overrides. Long lists are split into several links, with a note giving totals. `trip` builds the trip's own list and records what was sent under the trip's own key |
 | `kroger_cart` | Add the Kroger part of the list to the connected Kroger cart (`dry_run` first). `status` is `added`, `dry_run`, `nothing_new`, `not_connected` (with `authorize_url`) or `kroger_off`; `lines` as for `walmart_cart_links`; `trip` as there |
@@ -1008,6 +1008,8 @@ freezer), and "still have it" is `mark_inventory_checked`.
    are listed.
 2. The planned meals are marked cooked (`PlanEntry.cookedOn`). Shopping
    lists and prep sessions then leave them out.
+   `PlanEntry.cookOn` is the day a batch is planned to be cooked, set by
+   `create_plan` and `swap_plan_chunk` and left out of the JSON when null.
 3. Portions for later days go in as leftover containers, one item per
    person and sized to them (`personId`; `portionGrams` when
    `cooked_grams` gives the batch weight). Ones eaten after the recipe's
