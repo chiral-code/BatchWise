@@ -12,7 +12,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -23,6 +25,7 @@ import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.household.Attendee
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.recipe.MealCategory
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -229,5 +232,47 @@ class UseTest : ScreenTest() {
         val d = c.loadDetail(DetailArgs("test-chili"), today.toString(), "dinner", asked = false)!!
         assertEquals(meals().map { it.date }, d.cookingFor)
         assertEquals(listOf(3, 3), d.cooking.map { it.containers })
+    }
+
+    @Test
+    fun holdingAKitchenItemOffersToMoveOrRemoveIt() {
+        household(plan = false)
+        start()
+        tab("Kitchen")
+        hold("Whole milk")
+        val menu = words()
+        assertTrue("Move to Garage freezer" in menu && "Remove from the kitchen" in menu, "$menu")
+        assertTrue("Move to Fridge" !in menu, "it's in the fridge already: $menu")
+        look("kitchen-held-item")
+        tap("Move to Garage freezer")
+        val milk = c.store.inventory().first { it.id == "milk" }
+        assertEquals("garage" to StorageLocation.FREEZER, milk.areaId to milk.location)
+
+        hold("Whole milk")
+        tap("Remove from the kitchen")
+        assertTrue(c.store.inventory().none { it.id == "milk" })
+    }
+
+    @Test
+    fun movingAHeldItemWithSeveralAsksHowMany() {
+        household(plan = false)
+        io.github.wellnoted.batchwise.data.Kitchen.setListLayout(c.store, true)
+        start()
+        tab("Kitchen")
+        hold("Eggs")
+        tap("Move to Garage freezer")
+        assertTrue("How many to move to Garage freezer?" in words(), "${words()}")
+        tapIcon("Fewer")
+        tap("Move")
+        val eggs = c.store.inventory().filter { it.name == "Eggs" }
+        assertEquals(setOf(null to 1.0, "garage" to 8.0), eggs.map { it.areaId to it.quantity?.amount }.toSet())
+    }
+
+    /** A long press on the first item card called [name] that can be seen. */
+    private fun hold(name: String) {
+        val all = rule.onAllNodes(hasText(name) and hasClickAction())
+        val seen = all.fetchSemanticsNodes().indices.firstOrNull { all[it].isDisplayed() } ?: throw AssertionError("No $name to hold. The screen says: ${words()}")
+        all[seen].performTouchInput { longClick() }
+        settle()
     }
 }

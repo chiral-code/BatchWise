@@ -3,6 +3,7 @@ package io.github.wellnoted.batchwise.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,8 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -94,6 +97,7 @@ import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.data.Barcodes
+import io.github.wellnoted.batchwise.data.Batches
 import io.github.wellnoted.batchwise.data.Kitchen
 import io.github.wellnoted.batchwise.data.KitchenCheck
 import io.github.wellnoted.batchwise.data.ProductPhotos
@@ -175,8 +179,9 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
             onOpen = { open = it },
             onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
             onMove = { r, to -> scope.commit(c, "Move ${r.label} to ${to.name}", AreaEdits.move(r.item, to, v.today)) },
+            onCommit = { summary, change -> scope.commit(c, summary, change) },
         )
-        val batchActions = RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove)
+        val batchActions = RowActions({ r -> onBatch(r.item.id) }, actions.onAdjust, actions.onMove, actions.onCommit)
         // Each section is one row of cards; a notice's item is found by the row it's in.
         val sections = buildList {
             if (v.useSoon.isNotEmpty()) add("soon" to v.useSoon)
@@ -284,11 +289,15 @@ fun KitchenScreen(onSettings: () -> Unit, onPrepped: () -> Unit, onWhatToCook: (
                             items(cardsOf(v, key, rows), key = { card -> card.first().item.id }) { card ->
                                 val first = card.first()
                                 val group = v.others.firstOrNull { g -> g.rows === card }
-                                ItemTile(
-                                    first, faded = key == "out", flashing = card.any { it.item.id == flashId },
-                                    groupTitle = group?.let { g -> "${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}" },
-                                    onClick = { if (group != null) onPrepped() else if (key == "proc") onBatch(first.item.id) else open = first },
-                                )
+                                HoldMenu(first, v.areas, v.today, actions.onCommit) { onHold ->
+                                    ItemTile(
+                                        first, faded = key == "out", flashing = card.any { it.item.id == flashId },
+                                        groupTitle = group?.let { g -> "${g.name} · ${g.portions} meal${if (g.portions == 1) "" else "s"}" },
+                                        onClick = { if (group != null) onPrepped() else if (key == "proc") onBatch(first.item.id) else open = first },
+                                        // Someone's meals as one card are several items: nothing to hold.
+                                        onHold = onHold.takeIf { group == null },
+                                    )
+                                }
                             }
                         }
                     }
@@ -372,6 +381,7 @@ fun PreppedMealsScreen(onBack: () -> Unit) {
             onOpen = { open = it },
             onAdjust = { r, by -> scope.commit(c, null, Change.AdjustInventory(r.item.id, by, r.item.name)) },
             onMove = { r, to -> scope.commit(c, "Move ${r.label} to ${to.name}", AreaEdits.move(r.item, to, v.today)) },
+            onCommit = { summary, change -> scope.commit(c, summary, change) },
         )
         val sections = buildList {
             listOf(StorageLocation.FRIDGE, StorageLocation.FREEZER).forEach { loc -> v.prepped.filter { it.item.location == loc }.takeIf { it.isNotEmpty() }?.let { add(loc.name to it) } }
@@ -419,6 +429,7 @@ private class RowActions(
     val onOpen: (Kitchen.Row) -> Unit,
     val onAdjust: (Kitchen.Row, Double) -> Unit,
     val onMove: (Kitchen.Row, StorageArea) -> Unit,
+    val onCommit: (String, Change) -> Unit,
 )
 
 /** Commits [changes] off the main thread, offering undo when there's a [summary] to show. */
@@ -507,16 +518,75 @@ private fun KitchenSection(title: String, detail: String? = null, action: (@Comp
 
 /** The rounded card each kitchen item sits on. */
 @Composable
-private fun ItemCard(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    Card(
-        onClick, modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+private fun ItemCard(onClick: () -> Unit, modifier: Modifier = Modifier, onHold: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    HoldCard(onClick, onHold, modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Row(
             Modifier.padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), content = content,
         )
     }
+}
+
+/** A rounded card that opens on a tap and, with [onHold], answers a long press. Material's clickable card has no long press. */
+@Composable
+private fun HoldCard(onClick: () -> Unit, onHold: (() -> Unit)?, modifier: Modifier, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Card(
+        modifier = modifier, shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = onHold?.let { "Move or remove" }, onLongClick = onHold, onClick = onClick),
+            content = content,
+        )
+    }
+}
+
+/**
+ * The menu a held item opens over itself: move it to another storage area, or remove it (both can be undone).
+ * A batch still being made has nowhere to move to, and is discarded after the same question its own screen asks.
+ * [content] draws the item and calls what it's given on a long press.
+ */
+@Composable
+private fun HoldMenu(r: Kitchen.Row, areas: List<StorageArea>, today: String, onCommit: (String, Change) -> Unit, content: @Composable (onHold: () -> Unit) -> Unit) {
+    val item = r.item
+    var open by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf<StorageArea?>(null) }
+    var discarding by remember { mutableStateOf(false) }
+    fun move(to: StorageArea, n: Double? = null) = moveOf(r, to, today, n).let { (summary, change) -> onCommit(summary, change) }
+    Box {
+        content { open = true }
+        DropdownMenu(open, { open = false }) {
+            if (item.inProgress) {
+                DropdownMenuItem(text = { Text("Discard…", color = MaterialTheme.colorScheme.error) }, onClick = { open = false; discarding = true })
+            } else {
+                val here = AreaEdits.areaOf(areas, item).id
+                areas.filter { it.id != here }.forEach { to ->
+                    // More than one of it: ask how many, as the item's sheet does.
+                    DropdownMenuItem(text = { Text("Move to ${to.name}") }, onClick = { open = false; if ((item.count ?: 0.0) > 1.0) moving = to else move(to) })
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Remove from the kitchen", color = MaterialTheme.colorScheme.error) },
+                    onClick = { open = false; onCommit("Remove ${r.label}", Change.DeleteInventoryItem(item.id)) },
+                )
+            }
+        }
+    }
+    moving?.let { to -> MoveSomeDialog(r, to, onDismiss = { moving = null }) { n -> moving = null; move(to, n) } }
+    if (discarding) AlertDialog(
+        onDismissRequest = { discarding = false },
+        title = { Text("Discard ${r.label}?") },
+        text = { Text("For a batch that's gone wrong or that you've stopped keeping. Undo brings it back.") },
+        confirmButton = { TextButton(onClick = { discarding = false; Batches.discardChange(item, today).let { onCommit(it.describe(), it) } }) { Text("Discard") } },
+        dismissButton = { TextButton(onClick = { discarding = false }) { Text("Keep it") } },
+    )
+}
+
+/** Moving [r] to [to], all of it or [n] of its units split off, with the words its undo is offered under. */
+private fun moveOf(r: Kitchen.Row, to: StorageArea, today: String, n: Double? = null): Pair<String, Change> {
+    val some = n?.takeIf { it < (r.item.count ?: 0.0) }
+    val summary = "Move ${some?.let { InventoryStock.fmt(it) + " of " }.orEmpty()}${r.label} to ${to.name}"
+    return summary to AreaEdits.move(r.item, to, today, count = some, newId = some?.let { Kitchen.newId() })
 }
 
 /** The section key of a storage area. */
@@ -551,12 +621,9 @@ private fun cardsOf(v: Kitchen.View, key: String, rows: List<Kitchen.Row>): List
  * makes it someone else's meals, as one card.
  */
 @Composable
-private fun ItemTile(r: Kitchen.Row, faded: Boolean, flashing: Boolean, groupTitle: String?, onClick: () -> Unit) {
+private fun ItemTile(r: Kitchen.Row, faded: Boolean, flashing: Boolean, groupTitle: String?, onClick: () -> Unit, onHold: (() -> Unit)?) {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
-    Card(
-        onClick, Modifier.width(168.dp).flash(flashing, shape).then(if (faded) Modifier.alpha(0.6f) else Modifier), shape = shape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+    HoldCard(onClick, onHold, Modifier.width(168.dp).flash(flashing, shape).then(if (faded) Modifier.alpha(0.6f) else Modifier)) {
         Box {
             ItemPicture(r, Modifier.fillMaxWidth().height(120.dp))
             amountText(r.item)?.takeIf { groupTitle == null }?.let { amount ->
@@ -671,49 +738,51 @@ private fun ItemRow(r: Kitchen.Row, v: Kitchen.View, a: RowActions, who: Boolean
     val item = r.item
     val counted = item.count != null && item.batch?.single != true
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    ItemCard({ a.onOpen(r) }, Modifier.flash(flashing, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))) {
-        ItemThumb(r)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(r.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            // The use-by leads, with its colour: green, orange or red.
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                UseByDot(r)
-                Text(r.useByText(), style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            val parts = listOfNotNull(
-                // Whose it is, wherever more than this phone's own can show.
-                if (item.isLeftover && (v.showEveryone || who || v.me == null)) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
-                if (item.together != null) "Stored together" else null,
-                units?.let { u -> if (item.together != null) Containers.totalGrams(item)?.let { "about " + Measures.weight(it, u) } else item.portionGrams?.let { Measures.weight(it, u) + " each" } },
-                units?.let { u -> batchLeftGrams(item)?.let { "about ${Measures.weight(it, u)} left" } },
-                if (place) v.areaName(item) else null,
-                levelText(item.level),
-            )
-            if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (item.restock || item.inProgress) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
-                if (item.inProgress) Chip("In progress")
-                if (item.restock) Chip("Regular")
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (item.isLeftover) {
-                // One-tap freeze or thaw for prepped meals.
-                val to = if (item.location == StorageLocation.FREEZER) StorageLocation.FRIDGE else StorageLocation.FREEZER
-                var choosing by remember { mutableStateOf(false) }
-                IconButton(onClick = { AreaEdits.quickTarget(v.areas, to)?.let { a.onMove(r, it) } ?: run { choosing = true } }) {
-                    Icon(if (to == StorageLocation.FREEZER) Icons.Outlined.AcUnit else Icons.Outlined.Kitchen, if (to == StorageLocation.FREEZER) "Freeze" else "Thaw in the fridge")
+    HoldMenu(r, v.areas, v.today, a.onCommit) { onHold ->
+        ItemCard({ a.onOpen(r) }, Modifier.flash(flashing, androidx.compose.foundation.shape.RoundedCornerShape(20.dp)), onHold) {
+            ItemThumb(r)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(r.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                // The use-by leads, with its colour: green, orange or red.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UseByDot(r)
+                    Text(r.useByText(), style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                // Several freezers (or fridges): it asks which.
-                if (choosing) AreaPickerSheet(
-                    if (to == StorageLocation.FREEZER) "Freeze ${r.label} in" else "Thaw ${r.label} in", current = null, onlyType = to,
-                    onPick = { area -> choosing = false; area?.let { a.onMove(r, it) } }, onDismiss = { choosing = false },
+                val parts = listOfNotNull(
+                    // Whose it is, wherever more than this phone's own can show.
+                    if (item.isLeftover && (v.showEveryone || who || v.me == null)) (if (r.shared) "Shared" else r.personName) else if (r.shared) "Shared" else null,
+                    if (item.together != null) "Stored together" else null,
+                    units?.let { u -> if (item.together != null) Containers.totalGrams(item)?.let { "about " + Measures.weight(it, u) } else item.portionGrams?.let { Measures.weight(it, u) + " each" } },
+                    units?.let { u -> batchLeftGrams(item)?.let { "about ${Measures.weight(it, u)} left" } },
+                    if (place) v.areaName(item) else null,
+                    levelText(item.level),
                 )
+                if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (item.restock || item.inProgress) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
+                    if (item.inProgress) Chip("In progress")
+                    if (item.restock) Chip("Regular")
+                }
             }
-            if (counted && !item.inProgress) {
-                IconButton(onClick = { a.onAdjust(r, -1.0) }, enabled = (item.count ?: 0.0) > 0) { Icon(Icons.Outlined.Remove, "One fewer") }
-                Text(amountText(item) ?: "", style = MaterialTheme.typography.titleSmall)
-                IconButton(onClick = { a.onAdjust(r, 1.0) }) { Icon(Icons.Outlined.Add, "One more") }
-            } else amountText(item)?.let { Text(it, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.titleSmall) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.isLeftover) {
+                    // One-tap freeze or thaw for prepped meals.
+                    val to = if (item.location == StorageLocation.FREEZER) StorageLocation.FRIDGE else StorageLocation.FREEZER
+                    var choosing by remember { mutableStateOf(false) }
+                    IconButton(onClick = { AreaEdits.quickTarget(v.areas, to)?.let { a.onMove(r, it) } ?: run { choosing = true } }) {
+                        Icon(if (to == StorageLocation.FREEZER) Icons.Outlined.AcUnit else Icons.Outlined.Kitchen, if (to == StorageLocation.FREEZER) "Freeze" else "Thaw in the fridge")
+                    }
+                    // Several freezers (or fridges): it asks which.
+                    if (choosing) AreaPickerSheet(
+                        if (to == StorageLocation.FREEZER) "Freeze ${r.label} in" else "Thaw ${r.label} in", current = null, onlyType = to,
+                        onPick = { area -> choosing = false; area?.let { a.onMove(r, it) } }, onDismiss = { choosing = false },
+                    )
+                }
+                if (counted && !item.inProgress) {
+                    IconButton(onClick = { a.onAdjust(r, -1.0) }, enabled = (item.count ?: 0.0) > 0) { Icon(Icons.Outlined.Remove, "One fewer") }
+                    Text(amountText(item) ?: "", style = MaterialTheme.typography.titleSmall)
+                    IconButton(onClick = { a.onAdjust(r, 1.0) }) { Icon(Icons.Outlined.Add, "One more") }
+                } else amountText(item)?.let { Text(it, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.titleSmall) }
+            }
         }
     }
 }
@@ -839,18 +908,14 @@ private fun ItemSheet(r: Kitchen.Row, today: String, areas: List<StorageArea>, c
             choosingArea = false
             if (area != null && area.id != here.id) {
                 if ((item.count ?: 0.0) > 1.0) moving = area
-                else onCommit("Move ${r.label} to ${area.name}", listOf(AreaEdits.move(item, area, today)))
+                else moveOf(r, area, today).let { (summary, change) -> onCommit(summary, listOf(change)) }
             }
         })
     }
     moving?.let { to ->
         MoveSomeDialog(r, to, onDismiss = { moving = null }) { n ->
             moving = null
-            val all = n >= (item.count ?: 0.0)
-            onCommit(
-                "Move ${if (all) "" else InventoryStock.fmt(n) + " of "}${r.label} to ${to.name}",
-                listOf(AreaEdits.move(item, to, today, count = if (all) null else n, newId = if (all) null else Kitchen.newId())),
-            )
+            moveOf(r, to, today, n).let { (summary, change) -> onCommit(summary, listOf(change)) }
         }
     }
     if (picking) {
