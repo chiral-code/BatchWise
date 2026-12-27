@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -39,8 +40,15 @@ import java.util.UUID
  *
  * Writes are serialised by a mutex and land atomically (temp file, flushed to disk, then a rename),
  * so a crash never leaves a half-written file. That's enough for one household.
+ *
+ * A change touches several files, and either all of it survives a crash or none does. The new files are
+ * first written beside the old ones (`household.json.next.<first event>.<last event>`), then the events
+ * go into the log, then the new files take the old ones' names. The log decides: [recover], at the next
+ * start, finishes the renames when the last event made it into the log, and otherwise clears up.
+ *
+ * [step] is called before each write, for tests that stop at one.
  */
-class FileStore(private val dir: Path) {
+class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true; explicitNulls = false; classDiscriminator = "kind" }
     private val mutex = Mutex()
 
@@ -104,14 +112,44 @@ class FileStore(private val dir: Path) {
     var proposals: List<Proposal>
         private set
 
+    /** New files of a logged change that couldn't take the old ones' names yet, and those names. Nearly always empty. */
+    private var unmoved: List<Pair<Path, Path>> = emptyList()
+
     init {
         Files.createDirectories(dir)
-        snapshot = Snapshot(
-            library = if (Files.exists(libraryFile)) BatchWiseJson.decode(Files.readString(libraryFile)) else BatchWiseDocument(generator = "batchwise-server"),
-            data = read(dataFile, HouseholdData.serializer()) ?: HouseholdData(),
-        )
+        snapshot = readSnapshot()
         proposals = read(proposalsFile, ListSerializer(Proposal.serializer())) ?: emptyList()
     }
+
+    /**
+     * Finishes or clears up a change that a crash interrupted, and says what it did, or null when there
+     * was none. Only the server runs this, at start, before anything else reads or writes.
+     */
+    fun recover(): String? {
+        val left = Files.list(dir).use { files -> files.toList() }.mapNotNull { p -> NEXT.matchEntire(p.fileName.toString())?.let { p to it.groupValues } }
+        if (left.isEmpty()) return null
+        val log = audit.entries
+        val done = left.filter { (_, m) -> log.lastOrNull()?.id == m[3] }
+        for ((next, m) in left - done.toSet()) {
+            // Part of a group of events: nobody was told of them, and their data was never put in place. Events that others follow stay.
+            if (log.none { it.id == m[3] } && audit.entries.any { it.id == m[2] }) audit.dropFrom(m[2])
+            Files.delete(next)
+        }
+        if (done.isEmpty()) return "Cleared up a change that was interrupted before it was saved."
+        done.forEach { (next, m) -> move(next, dir.resolve(m[1])) }
+        load()
+        return "Finished saving a change that was interrupted: ${log.last().summary}"
+    }
+
+    private fun load() {
+        snapshot = readSnapshot()
+        proposals = read(proposalsFile, ListSerializer(Proposal.serializer())) ?: emptyList()
+    }
+
+    private fun readSnapshot() = Snapshot(
+        library = if (Files.exists(libraryFile)) BatchWiseJson.decode(Files.readString(libraryFile)) else BatchWiseDocument(generator = "batchwise-server"),
+        data = read(dataFile, HouseholdData.serializer()) ?: HouseholdData(),
+    )
 
     /** A light index of the audit log. Full events (which can be large, e.g. a whole import) stay on disk. */
     data class AuditIndex(
@@ -132,54 +170,39 @@ class FileStore(private val dir: Path) {
      */
     fun rotateAudit(over: Long = 64L shl 20, keep: Long = 16L shl 20) = audit.rotate(over, keep)
 
+    /** One batch of changes to commit, which becomes one audit event. */
+    data class Pending(
+        val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String,
+        val deviceId: String? = null, val proposalId: String? = null, val undoOf: String? = null,
+    )
+
     /**
      * Applies changes atomically: computes each change's inverse, keys and
      * whole-record form against the state just before it, persists the
-     * result, and appends a numbered audit event. [proposalsUpdate] runs inside the same lock, e.g.
-     * to mark the proposal these changes came from as approved.
+     * result, and appends a numbered audit event. [proposalsUpdate] is part of the same change, e.g.
+     * to mark the proposal these changes came from as approved by the event with the id it's given.
      */
     suspend fun commit(
         actorId: String, actorName: String, summary: String, changes: List<Change>,
         at: String, proposalId: String? = null, undoOf: String? = null, deviceId: String? = null,
-        proposalsUpdate: ((List<Proposal>) -> List<Proposal>)? = null,
+        proposalsUpdate: ((List<Proposal>, eventId: String) -> List<Proposal>)? = null,
     ): AuditEvent = mutex.withLock {
-        val before = snapshot
-        var s = before
-        val inverses = mutableListOf<List<Change>>()
-        val records = mutableListOf<Change>()
-        val keys = linkedSetOf<String>()
-        for (c in changes) {
-            keys += c.keys(s)
-            inverses += c.inverse(s)
-            records += c.wholeRecords(s)
-            s = c.apply(s)
-        }
-        persist(before, s)
-        proposalsUpdate?.let { writeProposals(it(proposals)) }
-        val event = AuditEvent(
-            at = at, actorId = actorId, actorName = actorName, summary = summary,
-            changes = changes.map { it.describe() }, proposalId = proposalId,
-            id = UUID.randomUUID().toString(), seq = lastSeq + 1,
-            applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(),
-            undoOf = undoOf, deviceId = deviceId,
-        )
-        appendAudit(event)
-        snapshot = s
-        event
+        commitLocked(listOf(Pending(actorId, actorName, summary, changes, at, deviceId, proposalId, undoOf)), proposalsUpdate).single()
     }
-
-    /** One batch for [commitAll]. */
-    data class Pending(val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String, val deviceId: String? = null)
 
     /**
      * Commits several batches under one lock with a single write of the data
-     * files. Each batch still becomes its own numbered audit event. This keeps
+     * files and the log. Each batch still becomes its own numbered audit event. This keeps
      * a phone's first sync, hundreds of batches, from rewriting the whole
      * library once per batch.
      */
-    suspend fun commitAll(pending: List<Pending>): List<AuditEvent> = mutex.withLock {
-        val before = snapshot
-        var s = before
+    suspend fun commitAll(pending: List<Pending>): List<AuditEvent> = mutex.withLock { commitLocked(pending, null) }
+
+    private fun commitLocked(pending: List<Pending>, proposalsUpdate: ((List<Proposal>, String) -> List<Proposal>)?): List<AuditEvent> {
+        if (pending.isEmpty()) return emptyList()
+        finishMoves()
+        var s = snapshot
+        val firstSeq = lastSeq + 1
         val events = pending.mapIndexed { i, p ->
             val inverses = mutableListOf<List<Change>>()
             val records = mutableListOf<Change>()
@@ -192,14 +215,32 @@ class FileStore(private val dir: Path) {
             }
             AuditEvent(
                 at = p.at, actorId = p.actorId, actorName = p.actorName, summary = p.summary,
-                changes = p.changes.map { it.describe() }, id = UUID.randomUUID().toString(), seq = lastSeq + 1 + i,
-                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), deviceId = p.deviceId,
+                changes = p.changes.map { it.describe() }, proposalId = p.proposalId, id = UUID.randomUUID().toString(), seq = firstSeq + i,
+                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), undoOf = p.undoOf, deviceId = p.deviceId,
             )
         }
-        persist(before, s)
-        events.forEach(::appendAudit)
+        val decided = proposalsUpdate?.invoke(proposals, events.last().id)
+        val files = texts(s) + listOfNotNull(decided?.let { proposalsFile to proposalsText(it) })
+        val next = files.map { (file, _) -> file.resolveSibling("${file.fileName}.next.${events.first().id}.${events.last().id}") }
+        try {
+            files.zip(next) { (_, text), to -> writeThrough(to, text) }
+            step("log")
+            audit.append(events)
+        } catch (e: IOException) {
+            // Nothing happened, e.g. because the disk is full.
+            next.forEach { runCatching { Files.deleteIfExists(it) } }
+            throw e
+        }
+        // From here on it has happened: the log says so.
         snapshot = s
-        events
+        decided?.let { proposals = it }
+        unmoved = files.zip(next) { (file, _), from -> from to file }
+        try {
+            finishMoves()
+        } catch (e: IOException) {
+            System.err.println("The change is saved in the log, but the data files couldn't be replaced yet. Trying again at the next change or start: $e")
+        }
+        return events
     }
 
     /** The current state together with the sequence number it reflects, read consistently. */
@@ -207,24 +248,37 @@ class FileStore(private val dir: Path) {
 
     /** Applies [block] to the current snapshot under the write lock without auditing (bookkeeping only). */
     suspend fun <T> update(block: (Snapshot) -> Pair<Snapshot, T>): T = mutex.withLock {
-        val before = snapshot
-        val (after, result) = block(before)
-        persist(before, after)
+        val (after, result) = block(snapshot)
+        finishMoves()
+        texts(after).forEach { (file, text) -> writeAtomic(file, text) }
         snapshot = after
         result
     }
 
-    private fun persist(before: Snapshot, after: Snapshot) {
-        if (after.library != before.library) writeAtomic(libraryFile, BatchWiseJson.encode(after.library))
-        if (after.data != before.data) writeAtomic(dataFile, json.encodeToString(HouseholdData.serializer(), after.data))
+    /** Before anything else is written, or an older file could later replace a newer one. */
+    private fun finishMoves() {
+        while (unmoved.isNotEmpty()) {
+            val (from, to) = unmoved.first()
+            move(from, to)
+            unmoved = unmoved.drop(1)
+        }
     }
+
+    /** The data files that need writing for [after], with their new text. */
+    private fun texts(after: Snapshot): List<Pair<Path, String>> = listOfNotNull(
+        if (after.library != snapshot.library) libraryFile to BatchWiseJson.encode(after.library) else null,
+        if (after.data != snapshot.data) dataFile to json.encodeToString(HouseholdData.serializer(), after.data) else null,
+    )
 
     suspend fun updateProposals(block: (List<Proposal>) -> List<Proposal>) = mutex.withLock { writeProposals(block(proposals)) }
 
     private fun writeProposals(next: List<Proposal>) {
-        writeAtomic(proposalsFile, json.encodeToString(ListSerializer(Proposal.serializer()), next))
+        finishMoves()
+        writeAtomic(proposalsFile, proposalsText(next))
         proposals = next
     }
+
+    private fun proposalsText(list: List<Proposal>) = json.encodeToString(ListSerializer(Proposal.serializer()), list)
 
     suspend fun updateTokens(block: (List<TokenRecord>) -> List<TokenRecord>) = mutex.withLock { writeTokens(block(tokens)) }
 
@@ -275,19 +329,32 @@ class FileStore(private val dir: Path) {
 
     fun auditEvent(id: String): AuditEvent? = audit.read { all -> listOfNotNull(all.indexOfFirst { it.id == id }.takeIf { it >= 0 }) }.firstOrNull()
 
-    private fun appendAudit(e: AuditEvent) = audit.append(e)
-
     private fun <T> read(file: Path, serializer: KSerializer<T>): T? =
         if (Files.exists(file)) json.decodeFromString(serializer, Files.readString(file)) else null
 
     private fun writeAtomic(file: Path, text: String) {
         val tmp = file.resolveSibling(file.fileName.toString() + ".tmp")
-        // On the disk before the rename, or a power cut could leave the new name pointing at an empty file.
-        FileChannel.open(tmp, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { ch ->
+        writeThrough(tmp, text)
+        move(tmp, file)
+    }
+
+    /** On the disk before any rename, or a power cut could leave the new name pointing at an empty file. */
+    private fun writeThrough(file: Path, text: String) {
+        step("write ${file.fileName}")
+        FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { ch ->
             val buf = ByteBuffer.wrap(text.toByteArray())
             while (buf.hasRemaining()) ch.write(buf)
             ch.force(true)
         }
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    private fun move(from: Path, to: Path) {
+        step("replace ${to.fileName}")
+        Files.move(from, to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    private companion object {
+        /** `household.json.next.<first event id>.<last event id>` */
+        val NEXT = Regex("""(.+\.json)\.next\.([^.]+)\.([^.]+)""")
     }
 }

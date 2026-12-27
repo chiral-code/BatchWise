@@ -63,22 +63,34 @@ class AuditLog(dir: Path) {
 
     val lastSeq: Long get() = log().let { l -> synchronized(this) { l.entries.lastOrNull()?.seq ?: 0 } }
 
-    fun append(e: AuditEvent) {
+    /** Adds [events] with one write to the disk. They are in the index, so visible to others, only once all are written. */
+    fun append(events: List<AuditEvent>) {
         val l = log()
-        val bytes = (json.encodeToString(AuditEvent.serializer(), e) + "\n").toByteArray()
+        val lines = events.map { (json.encodeToString(AuditEvent.serializer(), it) + "\n").toByteArray() }
         synchronized(this) {
-            val offset = appendLine(bytes)
-            l.entries += FileStore.AuditIndex(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toSet(), e.undoOf, e.deviceId)
-            l.where += Live(offset, bytes.size - 1)
+            var offset = appendLines(java.io.ByteArrayOutputStream(lines.sumOf { it.size }).also { out -> lines.forEach(out::write) }.toByteArray())
+            events.zip(lines) { e, bytes ->
+                l.entries += FileStore.AuditIndex(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toSet(), e.undoOf, e.deviceId)
+                l.where += Live(offset, bytes.size - 1)
+                offset += bytes.size
+            }
         }
     }
 
+    /** Takes event [id] and all after it off the live file: what a crash left of an [append] that didn't finish. Only at start-up. */
+    fun dropFrom(id: String): Unit = synchronized(this) {
+        val l = log()
+        val at = l.where.getOrNull(l.entries.indexOfFirst { it.id == id }) as? Live ?: return
+        FileChannel.open(file, StandardOpenOption.WRITE).use { ch -> ch.truncate(at.offset); ch.force(true) }
+        loaded = null
+    }
+
     /**
-     * Writes one line (which ends in a newline) at the end of the live file, through to the disk, and
+     * Writes lines (each ending in a newline) at the end of the live file, through to the disk, and
      * returns where it starts. A file cut off mid-line, by a crash or a full disk, first gets the newline
      * it lacks. Otherwise the new event would join the broken line and be unreadable at the next start.
      */
-    private fun appendLine(bytes: ByteArray): Long =
+    private fun appendLines(bytes: ByteArray): Long =
         FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE).use { ch ->
             val size = ch.size()
             val torn = size > 0 && ByteBuffer.allocate(1).let { last -> ch.read(last, size - 1); last.get(0) != '\n'.code.toByte() }

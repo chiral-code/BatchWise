@@ -84,6 +84,7 @@ fun main(args: Array<String>) {
 
 private fun serve(config: Config) {
     val store = FileStore(config.dataDir)
+    store.recover()?.let(::println)
     store.rotateAudit()?.let { r ->
         println("Audit log: moved ${r.archived} older changes to ${r.archive.fileName} (${r.bytesBefore / 1_048_576} MB down to ${r.bytesAfter / 1_048_576} MB). They can still be undone and synced.")
     }

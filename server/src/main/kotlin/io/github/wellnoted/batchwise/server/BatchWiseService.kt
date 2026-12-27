@@ -504,20 +504,19 @@ class BatchWiseService(
             status = if (approve) ProposalStatus.APPROVED else ProposalStatus.REJECTED,
             decidedAt = now(), decidedBy = principal.name,
         )
-        val mark = { list: List<Proposal> -> list.map { if (it.id == p.id) decided else it } }
         if (approve) {
             // Audited under the agent's name, since it authored the change, with the approver recorded on the proposal.
             val e = try {
-                store.commit(p.actorId, p.actorName, p.summary, p.changes, now(), proposalId = p.id, proposalsUpdate = mark)
+                store.commit(p.actorId, p.actorName, p.summary, p.changes, now(), proposalId = p.id) { list, eventId ->
+                    list.map { if (it.id == p.id) decided.copy(auditId = eventId) else it }
+                }
             } catch (e: Exception) {
                 if (e is ForbiddenException) throw e
                 throw ConflictException("can't be applied any more: ${e.message ?: e::class.simpleName}")
             }
-            val withEvent = decided.copy(auditId = e.id)
-            store.updateProposals { list -> list.map { if (it.id == p.id) withEvent else it } }
-            return withEvent
+            return decided.copy(auditId = e.id)
         }
-        store.updateProposals(mark)
+        store.updateProposals { list -> list.map { if (it.id == p.id) decided else it } }
         return decided
     }
 

@@ -389,6 +389,12 @@ refused if a later change touched the same records, since it would silently
 overwrite that later work. Undo the later change first, or pass `force=true`.
 Undos are audited too, so they can be redone.
 
+A change is written so that a crash or power cut can't leave half of it. The new
+data files are first written beside the old ones (`household.json.next.…`), then
+the event goes into `audit.jsonl`, then the new files replace the old ones. If
+the server stops in between, it finishes or clears up that change the next time
+it starts and prints a line saying which. Leave `.next.` files for it to handle.
+
 Only `--admin` (device) tokens can approve proposals, undo, sync, export the
 library or read the audit log.
 
