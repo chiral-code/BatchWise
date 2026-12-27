@@ -165,6 +165,8 @@ data class SyncReport(
     /** Human-readable conflict notes, e.g. a batch the server skipped because someone else changed the same thing later. */
     val conflicts: List<String> = emptyList(),
     val error: String? = null,
+    /** Batches kept back because the server can't read them yet. Another sync now wouldn't send them either. */
+    val heldBatches: Int = 0,
 )
 
 /**
@@ -191,7 +193,7 @@ class SyncClient(
         // Photos only this phone has go up, and their pointers with them in the same sync.
         return if (shareLocalPhotos() > 0 && !report.tookSnapshot) {
             val after = syncOnce(now)
-            after.copy(pushedBatches = report.pushedBatches + after.pushedBatches, pulledEvents = report.pulledEvents + after.pulledEvents,
+            after.copy(heldBatches = maxOf(report.heldBatches, after.heldBatches), pushedBatches = report.pushedBatches + after.pushedBatches, pulledEvents = report.pulledEvents + after.pulledEvents,
                 skippedOwnEvents = report.skippedOwnEvents + after.skippedOwnEvents, conflicts = report.conflicts + after.conflicts)
         } else report
     }
@@ -329,6 +331,8 @@ class SyncClient(
         val unknownKinds = mutableListOf<String>()
         // Batches the server refused to read because of a kind it doesn't know. They stay queued, unsent and unmarked, and are tried again next sync.
         val held = linkedSetOf<Long>()
+        // Events with a change this phone couldn't apply, by summary.
+        val failed = mutableListOf<String>()
         fun report(): SyncReport {
             if (unknownKinds.isNotEmpty()) {
                 conflicts += "${unknownKinds.size} change(s) from a newer version of BatchWise were skipped (${unknownKinds.distinct().joinToString()}). Update the app to get them."
@@ -336,7 +340,10 @@ class SyncClient(
             if (held.isNotEmpty()) {
                 conflicts += "${held.size} change batch(es) are waiting on this phone because they hold a change the server doesn't know yet. They stay queued and go out once the server or the app is updated."
             }
-            return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts)
+            if (failed.isNotEmpty()) {
+                conflicts += "${failed.size} change(s) from the server couldn't be applied on this phone (${failed.distinct().joinToString { "“$it”" }.take(200)}). The rest were."
+            }
+            return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts, heldBatches = held.size)
         }
         fun push(groups: List<List<Store.OutboxBatch>>): SyncPushResult = decode(
             transport.post(
@@ -387,8 +394,16 @@ class SyncClient(
                         if (own != null && own.none(touched::contains)) {
                             skipped++
                         } else {
-                            touched += store.applyRemote(e.changes)
-                            pulled++
+                            try {
+                                touched += store.applyRemote(e.changes)
+                                pulled++
+                            } catch (x: RuntimeException) {
+                                // One event this phone can't apply must not stop every later one from ever arriving.
+                                // Anything else (a full disk, a locked database) stops the sync, to be tried again.
+                                if (x !is IllegalArgumentException && x !is UnsupportedOperationException && x !is NoSuchElementException) throw x
+                                log.warning("Skipped server event ${e.seq} '${e.summary}': $x")
+                                failed += e.summary
+                            }
                         }
                         lastSeq = e.seq
                         store.setMeta(META_LAST_SEQ, e.seq.toString())
