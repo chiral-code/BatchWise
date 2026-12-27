@@ -289,9 +289,6 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Walmart and Kroger can both be on. A food is mapped per store (map_product with store_id). walmart_cart_links covers the Walmart part of the list; kroger_cart adds the Kroger part to the user's Kroger cart (dry_run first; status not_connected means the user connects Kroger in the app).
 """
 
-/** Thrown for bad tool arguments. Becomes an error result, not a protocol failure. */
-private class ToolInputException(message: String) : RuntimeException(message)
-
 private class ToolDef(
     val name: String,
     val description: String,
@@ -313,7 +310,7 @@ private class Args(private val o: JsonObject) {
     fun raw(k: String): JsonElement? = o[k]
     fun strOrNull(k: String): String? = (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     fun num(k: String): Double? = (o[k] as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
-    fun int(k: String): Int? = (o[k] as? JsonPrimitive)?.intOrNull
+    fun int(k: String): Int? = (o[k] as? JsonPrimitive)?.let { p -> p.intOrNull ?: p.doubleOrNull?.takeIf { it % 1.0 == 0.0 }?.toInt() }
     fun bool(k: String): Boolean? = (o[k] as? JsonPrimitive)?.booleanOrNull
 
     /** The "prep" argument: bulk, fresh or ready_to_eat, null when not given. */
@@ -361,6 +358,16 @@ private fun drinkFrom(a: Args, name: String? = null): DrinkPairing {
     }
 }
 
+/** The fields of a list's items, space separated by type. What they mean is in the list's own description. */
+private fun JsonObjectBuilder.itemFields(text: String = "", numbers: String = "", whole: String = "", switches: String = "") = putJsonObject("items") {
+    put("type", "object")
+    putJsonObject("properties") {
+        for ((names, type) in listOf(text to "string", numbers to "number", whole to "integer", switches to "boolean")) {
+            names.split(' ').filter { it.isNotEmpty() }.forEach { putJsonObject(it) { put("type", type) } }
+        }
+    }
+}
+
 private fun JsonObjectBuilder.stringArray(name: String, description: String) =
     putJsonObject(name) { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", description) }
 
@@ -370,6 +377,10 @@ class ToolRun(val result: JsonElement?, val error: String?, val warning: String?
 
 private class BuiltTool(val def: ToolDef, val tool: Tool) {
     fun visibleTo(p: Principal) = def.domain == null || p.can(def.domain, def.access)
+
+    /** Checks the arguments ([ToolArguments]) and runs the tool. */
+    suspend fun run(principal: Principal, arguments: JsonObject): JsonElement =
+        def.handler(Caller(principal), Args(ToolArguments.check(def.name, tool.inputSchema.properties ?: JsonObject(emptyMap()), arguments)))
 }
 
 /**
@@ -409,9 +420,10 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
      * The same handler, checks and messages as an MCP call; null when there's no such tool for them.
      */
     suspend fun run(principal: Principal, name: String, arguments: JsonObject): ToolRun? {
-        val t = byName[name]?.takeIf { it.visibleTo(principal) }?.def ?: return null
+        val built = byName[name]?.takeIf { it.visibleTo(principal) } ?: return null
+        val t = built.def
         return try {
-            val out = t.handler(Caller(principal), Args(arguments))
+            val out = built.run(principal, arguments)
             ToolRun(out, null, if (t.needsFoods) service.foodDatabaseWarning else null)
         } catch (e: CancellationException) {
             throw e
@@ -422,8 +434,9 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
     }
 
     private suspend fun call(principal: Principal, request: CallToolRequest): CallToolResult {
-        val t = byName[request.params.name]?.takeIf { it.visibleTo(principal) }?.def
+        val built = byName[request.params.name]?.takeIf { it.visibleTo(principal) }
             ?: return CallToolResult(content = listOf(TextContent("Tool ${request.params.name} not found")), isError = true)
+        val t = built.def
         val arguments = request.arguments ?: JsonObject(emptyMap())
         fun failed(e: Throwable): CallToolResult {
             LOG.error("Tool {} failed ({})", t.name, ToolErrors.argSummary(arguments), e)
@@ -431,10 +444,10 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
         }
         return try {
             BatchWiseMcp.testHook?.invoke(t.name)
-            val out = t.handler(Caller(principal), Args(arguments))
+            val out = built.run(principal, arguments)
             val warning = if (t.needsFoods) service.foodDatabaseWarning else null
             CallToolResult(
-                content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
+                content = listOf(TextContent(out.toString())) +
                     listOfNotNull(warning?.let { TextContent("Warning: $it") }),
             )
         } catch (e: CancellationException) {
@@ -775,11 +788,11 @@ object BatchWiseMcp {
             ) { a ->
                 val guest = Person.quickGuest(
                     id = "guest-" + UUID.randomUUID().toString().take(8), name = a.str("name"),
-                    sex = Sex.valueOf(a.str("sex").uppercase()),
+                    sex = choice<Sex>("sex", a.str("sex")),
                     heightCm = a.num("height_cm") ?: throw ToolInputException("height_cm is required"),
                     weightKg = a.num("weight_kg") ?: throw ToolInputException("weight_kg is required"),
                     ageYears = a.int("age") ?: 35,
-                    activity = a.strOrNull("activity")?.let { ActivityLevel.valueOf(it.uppercase()) } ?: ActivityLevel.LIGHT,
+                    activity = a.strOrNull("activity")?.let { choice<ActivityLevel>("activity", it) } ?: ActivityLevel.LIGHT,
                 ).let { if (a.bool("save_as_friend") != false) it.copy(kind = PersonKind.FRIEND) else it }
                 buildJsonObject {
                     put("personId", guest.id)
@@ -1025,7 +1038,12 @@ object BatchWiseMcp {
                 required = listOf("id", "title"),
             ) { a ->
                 val base = service.recipe(a.str("id"))
-                val ingredients = a.array("ingredients")?.map { ApiJson.decodeFromJsonElement(RecipeIngredient.serializer(), it) }
+                val ingredients = a.array("ingredients")?.let { list ->
+                    val dropped = ToolArguments.unknownFields(list, ListSerializer(RecipeIngredient.serializer()).descriptor, "ingredients")
+                    if (dropped.isNotEmpty()) throw ToolInputException(unknownFieldsText(dropped))
+                    runCatching { ApiJson.decodeFromJsonElement(ListSerializer(RecipeIngredient.serializer()), list) }
+                        .getOrElse { throw ToolInputException("ingredients aren't valid BatchWise JSON: ${it.message?.take(300)}") }
+                }
                 val steps = a.strings("steps").takeIf { it.isNotEmpty() }?.map { Step(it) }
                 val fork = base.fork(base.id + "-" + UUID.randomUUID().toString().take(6), a.str("title")) { r ->
                     r.copy(
@@ -1570,7 +1588,7 @@ object BatchWiseMcp {
                     prop("store_section", "string", "Aisle for shopping lists, e.g. 'International'")
                     prop("category", "string", "e.g. 'Sauces and condiments'")
                     stringArray("allergens", "Any of DAIRY, EGG, GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME, FISH, SHELLFISH, RED_MEAT, PORK, POULTRY, OTHER_ANIMAL, HONEY, ALCOHOL. Shown as unconfirmed until a person checks.")
-                    putJsonObject("grams_per") { put("type", "object"); put("description", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert") }
+                    putJsonObject("grams_per") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "number") }; put("description", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert") }
                     prop("density_g_per_ml", "number", "Grams per ml, so cups and spoons convert")
                     stringArray("match_names", "Ingredient names (as in recipes) that mean this food")
                     prop("store_id", "string", "Store it's always bought at (from list_stores), or 'home'")
@@ -1583,7 +1601,7 @@ object BatchWiseMcp {
                 if (a.strOrNull("food_id") != null && existing == null) throw ToolInputException("no household food '$id'; leave food_id out to add a new one")
                 val per100g = Nutrients.of(a.num("kcal"), a.num("protein_g"), a.num("fat_g"), a.num("carbs_g"), a.num("fiber_g"), a.num("sugar_g"), a.num("sodium_mg"))
                 val role = a.strOrNull("role")?.let { r -> runCatching { Role.valueOf(r.uppercase()) }.getOrElse { throw ToolInputException("role is PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED") } }
-                val traits = a.strings("allergens").map { t -> runCatching { FoodTrait.valueOf(t.uppercase()) }.getOrElse { throw ToolInputException("unknown allergen '$t'") } }.toSet()
+                val traits = a.strings("allergens").map { choice<FoodTrait>("allergens", it) }.toSet()
                 val gramsPer = a.obj("grams_per")?.mapNotNull { (k, v) ->
                     val unit = MeasureUnit.parse(k) ?: throw ToolInputException("unknown unit '$k' in grams_per")
                     (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { unit.key to it }
@@ -1634,7 +1652,7 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("matches") {
                         put("type", "array"); put("description", "[{name, food_id}]: the ingredient name exactly as in recipes, and the chosen food id")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name food_id")
                     }
                     prop("dry_run", "boolean", "Only check: show what each id is (name, category, kcal) without saving, so the choices can be verified first")
                 },
@@ -1737,7 +1755,7 @@ object BatchWiseMcp {
                     prop("aisle", "string", "Shopping list section, e.g. 'International', 'Canned & dry goods', 'Produce'")
                     prop("category", "string", "Category")
                     prop("role", "string", "PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED")
-                    putJsonObject("grams_per") { put("type", "object"); put("description", "Weight of one count unit in grams, e.g. {\"can\": 400}") }
+                    putJsonObject("grams_per") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "number") }; put("description", "Weight of one count unit in grams, e.g. {\"can\": 400}") }
                     prop("density_g_per_ml", "number", "Grams per ml")
                 },
                 required = listOf("food_id"),
@@ -1864,7 +1882,7 @@ object BatchWiseMcp {
                     putJsonObject("amounts") {
                         put("type", "array")
                         put("description", "What they had of single ingredients: [{ingredient (its name, or its index from get_recipe's lines), quantity (the total they had), unit (e.g. item, slice, g)}]")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "ingredient unit", numbers = "quantity")
                     }
                 },
                 required = listOf("entry_id", "person"),
@@ -1916,7 +1934,7 @@ object BatchWiseMcp {
                     stringArray("days", "yyyy-MM-dd dates to plan (or give from and to)")
                     prop("from", "string", "yyyy-MM-dd first day"); prop("to", "string", "yyyy-MM-dd last day (default = from)")
                     stringArray("occasions", "Occasion ids to fill, e.g. ['lunch', 'dinner']")
-                    putJsonObject("people") { put("type", "object"); put("description", "Person id → the occasions they eat, e.g. {\"thomas\": [\"lunch\", \"dinner\"], \"ande\": [\"dinner\"]}") }
+                    putJsonObject("people") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "array"); putJsonObject("items") { put("type", "string") } }; put("description", "Person id → the occasions they eat, e.g. {\"thomas\": [\"lunch\", \"dinner\"], \"ande\": [\"dinner\"]}") }
                     prop("portions_per_cook", "integer", "Cook once, eat this many days (1 to 7, default 3): spreading a recipe over days is the user's choice, so set it to what they asked for. Fresh recipes are cooked every day whatever this says.")
                     prop("batch", "string", "'once' makes every pick a single cook for one day (portions_per_cook 1), 'spread' spreads each over portions_per_cook days. Leave out to use portions_per_cook as given.")
                     prop("keep_existing", "boolean", "Leave meals already planned alone and fill only empty slots (default true)")
@@ -1973,7 +1991,11 @@ object BatchWiseMcp {
                     "When the user only can't have it then (eating out, plans changed), use set_meal for what they do have instead, and the planned meal moves to a later day.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = { prop("entry_id", "string", "Plan entry id from get_plan") }, required = listOf("entry_id"),
-            ) { a -> submit("Remove meal", Change.DeletePlanEntry(a.str("entry_id"))) },
+            ) { a ->
+                val id = a.str("entry_id")
+                if (service.snapshot.data.plan.none { it.id == id }) throw NotFoundException("plan entry $id; get_plan lists them")
+                submit("Remove meal", Change.DeletePlanEntry(id))
+            },
             ToolDef(
                 "list_areas",
                 "The household's storage areas: id, name, type (fridge, freezer, pantry, other) and how many inventory items sit in each. Every household has at least Fridge, Freezer, Pantry and Other. " +
@@ -2037,7 +2059,7 @@ object BatchWiseMcp {
                                 "unit_size? and unit_size_unit? (one unit's size, e.g. 15 OZ per can), level? (in_stock, opened, low, out), location? (fridge, freezer, pantry, other), area? (storage area id or name, from list_areas; its type sets the location), " +
                                 "expires? (yyyy-MM-dd, only a printed or given date), restock? (a regular: list it when low or out), note?}",
                         )
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "id name food_id unit unit_size_unit level location area expires note", numbers = "amount unit_size", switches = "restock")
                     }
                     stringArray("remove_ids", "Inventory item ids to remove")
                 },
@@ -2098,7 +2120,7 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("items") {
                         put("type", "array"); put("description", "[{id, by}]: the item id (get_inventory) and units to add (positive) or take (negative)")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "id", numbers = "by")
                     }
                 },
                 required = listOf("items"),
@@ -2116,7 +2138,7 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("items") {
                         put("type", "array"); put("description", "[{id, level}]: level is in_stock, opened, low or out")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "id level")
                     }
                 },
                 required = listOf("items"),
@@ -2257,7 +2279,7 @@ object BatchWiseMcp {
                     putJsonObject("stages") {
                         put("type", "array")
                         put("description", "With kind: [{name, minDays, maxDays? (none: it carries on), location? (FRIDGE, OTHER for the counter, …), checkEveryDays?, checkFromDay?, check? (what a check is), feedEveryDays?, action? (what moving on means), instructions?}]")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name location check action instructions", whole = "minDays maxDays checkEveryDays checkFromDay feedEveryDays", numbers = "hours", switches = "optional")
                     }
                     prop("name", "string", "The batch's name (default the recipe's title or the kind)")
                     prop("amount", "number", "How much, e.g. 1 (jar). For cook-dried-beans it is the dry weight (unit G, KG, OZ or LB); it is kept in the note, and nothing is added to the inventory until finish_process says how much came out")
@@ -2344,7 +2366,7 @@ object BatchWiseMcp {
                             "[{name (may be left out with a barcode), food_id?, barcode?, count? (default 1), unit? (ITEM, CAN, … default ITEM), unit_size? and unit_size_unit? (one unit's size, e.g. 15 OZ), " +
                                 "location? (default: where it usually goes), area? (storage area id or name, from list_areas; with several areas of the location, say which), expires? (only a date printed on the pack), note?}]",
                         )
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name food_id barcode unit unit_size_unit location area expires note", numbers = "count unit_size")
                     }
                 },
                 required = listOf("items"),
@@ -2415,7 +2437,7 @@ object BatchWiseMcp {
                     prop("leftover_location", "string", "With recipe_id: fridge (default) or freezer")
                     prop("leftover_area", "string", "Storage area (id or name) for the boxed leftovers of its type, e.g. a particular freezer; its type picks fridge or freezer with recipe_id. Others go in their type's default area, and the result says so")
                     prop("date", "string", "yyyy-MM-dd it was cooked (default today)")
-                    putJsonObject("cooked_grams") { put("type", "object"); put("description", "Recipe id → weight of the finished batch in grams, to size each container and tell each person's share in grams. Only when the user gives it") }
+                    putJsonObject("cooked_grams") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "number") }; put("description", "Recipe id → weight of the finished batch in grams, to size each container and tell each person's share in grams. Only when the user gives it") }
                     stringArray("whole_dish", "Recipe ids boxed as one container to cut portions from (a lasagna, a pizza, a cake) instead of a container per portion; each portion is then a share of what's left")
                     prop("apply", "boolean", "Save it (default true); false previews")
                 },
@@ -2544,7 +2566,7 @@ object BatchWiseMcp {
                     putJsonObject("items") {
                         put("type", "array")
                         put("description", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name unit food_id store_id section note for_date", numbers = "quantity", switches = "keep")
                     }
                     prop("trip", "string", "A trip id from get_household trips, to add the items to that party's own shopping list (the household's list never shows them). Leave out for the household's list")
                 },
@@ -2595,7 +2617,7 @@ object BatchWiseMcp {
                     putJsonObject("items") {
                         put("type", "array")
                         put("description", "{food_id, name (as sold, e.g. 'Mae Ploy Red Curry Paste 14 oz'), price_cents (for one package), package_amount?, package_unit? (OZ, LB, G, FL_OZ, ITEM…), sku?, store_id?}. For an item bought several times, give the price of one.")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "food_id name package_unit sku store_id", whole = "price_cents", numbers = "package_amount")
                     }
                 },
                 required = listOf("items"),
@@ -2753,7 +2775,7 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("items") {
                         put("type", "array"); put("description", "Mappings: {food_id, store_id?, product?, name?, package_amount?, package_unit?, price_cents?}")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "food_id store_id product name package_unit image_url", numbers = "package_amount", whole = "price_cents", switches = "fetch_image")
                     }
                     prop("fetch_image", "boolean", "Set false to skip fetching pictures from the products' image_url (default true)")
                 },
@@ -2950,6 +2972,8 @@ object BatchWiseMcp {
                 required = listOf("food_id"),
             ) { a ->
                 val foodId = a.str("food_id")
+                // Without the food database a real food can look unknown, so then it's taken as given.
+                if (service.foodDatabaseWarning == null && service.catalog().food(foodId) == null) throw NotFoundException("food $foodId; search_foods finds ids")
                 val h = service.snapshot.data.household
                 val store = a.strOrNull("store_id")?.takeUnless { it == "none" || it == h.routing.defaultStoreId }
                 if (store != null && store != ShoppingListBuilder.HOME_STORE && h.knownStores().none { it.id == store }) {
@@ -2969,7 +2993,7 @@ object BatchWiseMcp {
                 required = listOf("substitution_id", "rating"),
             ) { a ->
                 val fb = SubstitutionFeedback(
-                    a.str("substitution_id"), SubstitutionRating.valueOf(a.str("rating").uppercase()),
+                    a.str("substitution_id"), choice<SubstitutionRating>("rating", a.str("rating")),
                     a.strOrNull("recipe_id"), by = "agent:${p.name}", note = a.strOrNull("note"),
                 )
                 submit("Rate substitution", Change.AddSubstitutionFeedback(fb))
@@ -3053,9 +3077,17 @@ object BatchWiseMcp {
 
     private fun location(s: String): StorageLocation = runCatching { parseLocation(s) }.getOrElse { throw ToolInputException(it.message ?: "bad location") }
 
-    private fun decodeRecipe(o: JsonObject): Recipe =
-        runCatching { ApiJson.decodeFromJsonElement(Recipe.serializer(), o) }
+    /** Refuses fields the format doesn't have: dropping an ingredient's `amount` would save the recipe without it. */
+    private fun decodeRecipe(o: JsonObject): Recipe {
+        val recipe = runCatching { ApiJson.decodeFromJsonElement(Recipe.serializer(), o) }
             .getOrElse { throw ToolInputException("recipe is not valid BatchWise JSON: ${it.message?.take(300)}") }
+        val dropped = ToolArguments.unknownFields(o, Recipe.serializer().descriptor)
+        if (dropped.isNotEmpty()) throw ToolInputException(unknownFieldsText(dropped))
+        return recipe
+    }
+
+    private fun unknownFieldsText(fields: List<String>) = "the recipe format has no ${fields.take(8).joinToString { "'$it'" }}" + (if (fields.size > 8) " and ${fields.size - 8} more" else "") +
+        ". An ingredient has name, quantity, unit, prep, role and foodId; a step has text. Nothing was saved."
 
     private fun Double.round(): Double = kotlin.math.round(this * 10) / 10
 }

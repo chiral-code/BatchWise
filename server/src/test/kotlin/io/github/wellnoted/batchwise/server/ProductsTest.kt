@@ -205,11 +205,11 @@ class ProductsTest {
         val s = runBlocking { seeded(mapOf("walmart" to provider)) }
         withMcp(s) { call ->
             val found = call("bw_agent", "search_products", """{"query":"eggs","sort":"unit_price"}""")
-            assertTrue(found.contains("\"storeBrand\": true") && found.contains("\"unitPriceUnit\": \"count\""), found)
+            assertTrue(found.contains("\"storeBrand\":true") && found.contains("\"unitPriceUnit\":\"count\""), found)
             assertTrue(found.indexOf("100000001") < found.indexOf("100000002"), "cheapest per egg first")
 
             val unmapped = call("bw_agent", "list_unmapped_foods", "{}")
-            assertTrue(unmapped.contains("\"eggs\"") && unmapped.contains("\"recipes\": 2"), unmapped)
+            assertTrue(unmapped.contains("\"eggs\"") && unmapped.contains("\"recipes\":2"), unmapped)
 
             val mapped = call("bw_agent", "map_products", """{"items":[
                 {"food_id":"eggs","product":"https://www.walmart.com/ip/Great-Value-Eggs/100000001","name":"Great Value Large White Eggs, 18 Count","package_amount":18,"package_unit":"ITEM","price_cents":360},
