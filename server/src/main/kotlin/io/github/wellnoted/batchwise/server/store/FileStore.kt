@@ -10,8 +10,6 @@ import io.github.wellnoted.batchwise.server.auth.BrowserLogin
 import io.github.wellnoted.batchwise.server.auth.OAuthState
 import io.github.wellnoted.batchwise.server.auth.PairingCode
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -38,7 +36,7 @@ import java.util.UUID
  * - `audit.jsonl`: an append-only, numbered change log, which is also the undo record and the sync feed,
  *   with older events moved to `audit-archive/` ([AuditLog])
  *
- * Writes are serialised by a mutex and land atomically (temp file, flushed to disk, then a rename),
+ * Writes are serialised by a lock on the folder ([FolderLock]), which the command line takes too, and land atomically (temp file, flushed to disk, then a rename),
  * so a crash never leaves a half-written file. That's enough for one household.
  *
  * A change touches several files, and either all of it survives a crash or none does. The new files are
@@ -50,7 +48,7 @@ import java.util.UUID
  */
 class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true; explicitNulls = false; classDiscriminator = "kind" }
-    private val mutex = Mutex()
+    private val lock by lazy { FolderLock.of(dir) }
 
     private val libraryFile = dir.resolve("library.json")
     private val dataFile = dir.resolve("household.json")
@@ -86,6 +84,9 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
             return tokensCache
         }
 
+    /** Straight from the file, for changing them: [tokens] could miss a write in the same millisecond. */
+    private fun tokensNow(): List<TokenRecord> = read(tokensFile, ListSerializer(TokenRecord.serializer())) ?: emptyList()
+
     /** Pairing codes, read fresh each time because the CLI writes them too. */
     val pairingCodes: List<PairingCode>
         get() = read(pairingFile, ListSerializer(PairingCode.serializer())) ?: emptyList()
@@ -102,7 +103,9 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
     val calendarFeeds: List<CalendarFeed>
         get() = read(calendarFeedsFile, ListSerializer(CalendarFeed.serializer())) ?: emptyList()
 
-    suspend fun <T> updateCalendarFeeds(block: (List<CalendarFeed>) -> Pair<List<CalendarFeed>, T>): T = mutex.withLock {
+    private suspend fun <T> locked(block: () -> T): T = lock.withLock(block)
+
+    suspend fun <T> updateCalendarFeeds(block: (List<CalendarFeed>) -> Pair<List<CalendarFeed>, T>): T = locked {
         val (next, result) = block(calendarFeeds)
         writeAtomic(calendarFeedsFile, json.encodeToString(ListSerializer(CalendarFeed.serializer()), next))
         result
@@ -186,7 +189,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
         actorId: String, actorName: String, summary: String, changes: List<Change>,
         at: String, proposalId: String? = null, undoOf: String? = null, deviceId: String? = null,
         proposalsUpdate: ((List<Proposal>, eventId: String) -> List<Proposal>)? = null,
-    ): AuditEvent = mutex.withLock {
+    ): AuditEvent = locked {
         commitLocked(listOf(Pending(actorId, actorName, summary, changes, at, deviceId, proposalId, undoOf)), proposalsUpdate).single()
     }
 
@@ -196,7 +199,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
      * a phone's first sync, hundreds of batches, from rewriting the whole
      * library once per batch. [decide] picks them under the same lock, so nothing can change in between.
      */
-    suspend fun commitAll(decide: () -> List<Pending>): List<AuditEvent> = mutex.withLock { commitLocked(decide(), null) }
+    suspend fun commitAll(decide: () -> List<Pending>): List<AuditEvent> = locked { commitLocked(decide(), null) }
 
     private fun commitLocked(pending: List<Pending>, proposalsUpdate: ((List<Proposal>, String) -> List<Proposal>)?): List<AuditEvent> {
         if (pending.isEmpty()) return emptyList()
@@ -244,10 +247,10 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
     }
 
     /** The current state together with the sequence number it reflects, read consistently. */
-    suspend fun versioned(): Pair<Long, Snapshot> = mutex.withLock { lastSeq to snapshot }
+    suspend fun versioned(): Pair<Long, Snapshot> = locked { lastSeq to snapshot }
 
     /** Applies [block] to the current snapshot under the write lock without auditing (bookkeeping only). */
-    suspend fun <T> update(block: (Snapshot) -> Pair<Snapshot, T>): T = mutex.withLock {
+    suspend fun <T> update(block: (Snapshot) -> Pair<Snapshot, T>): T = locked {
         val (after, result) = block(snapshot)
         finishMoves()
         texts(after).forEach { (file, text) -> writeAtomic(file, text) }
@@ -270,7 +273,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
         if (after.data != snapshot.data) dataFile to json.encodeToString(HouseholdData.serializer(), after.data) else null,
     )
 
-    suspend fun updateProposals(block: (List<Proposal>) -> List<Proposal>) = mutex.withLock { writeProposals(block(proposals)) }
+    suspend fun updateProposals(block: (List<Proposal>) -> List<Proposal>) = locked { writeProposals(block(proposals)) }
 
     private fun writeProposals(next: List<Proposal>) {
         finishMoves()
@@ -280,12 +283,12 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
 
     private fun proposalsText(list: List<Proposal>) = json.encodeToString(ListSerializer(Proposal.serializer()), list)
 
-    suspend fun updateTokens(block: (List<TokenRecord>) -> List<TokenRecord>) = mutex.withLock { writeTokens(block(tokens)) }
+    suspend fun updateTokens(block: (List<TokenRecord>) -> List<TokenRecord>) = locked { writeTokens(block(tokensNow())) }
 
     /** Updates tokens and pairing codes together, e.g. to redeem a code for a new device token. */
     suspend fun <T> updateAuth(block: (List<TokenRecord>, List<PairingCode>) -> Triple<List<TokenRecord>, List<PairingCode>, T>): T =
-        mutex.withLock {
-            val (t, p, result) = block(tokens, pairingCodes)
+        locked {
+            val (t, p, result) = block(tokensNow(), pairingCodes)
             writeAtomic(pairingFile, json.encodeToString(ListSerializer(PairingCode.serializer()), p))
             writeTokens(t)
             result
@@ -293,8 +296,8 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
 
     /** Updates tokens and OAuth state together, e.g. to swap a linked app's token on refresh. */
     suspend fun <T> updateOAuth(block: (List<TokenRecord>, OAuthState) -> Triple<List<TokenRecord>, OAuthState, T>): T =
-        mutex.withLock {
-            val before = tokens
+        locked {
+            val before = tokensNow()
             val (t, o, result) = block(before, oauth)
             writeAtomic(oauthFile, json.encodeToString(OAuthState.serializer(), o))
             if (t != before) writeTokens(t)
@@ -303,8 +306,8 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
 
     /** Updates tokens and browser sign-ins together, e.g. to hand an approved browser its device token. */
     suspend fun <T> updateBrowserLogins(block: (List<TokenRecord>, List<BrowserLogin>) -> Triple<List<TokenRecord>, List<BrowserLogin>, T>): T =
-        mutex.withLock {
-            val before = tokens
+        locked {
+            val before = tokensNow()
             val logins = browserLogins
             val (t, l, result) = block(before, logins)
             // A waiting browser asks every couple of seconds, and most of those change nothing.

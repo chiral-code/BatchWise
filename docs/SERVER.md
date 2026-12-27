@@ -395,6 +395,10 @@ the event goes into `audit.jsonl`, then the new files replace the old ones. If
 the server stops in between, it finishes or clears up that change the next time
 it starts and prints a line saying which. Leave `.next.` files for it to handle.
 
+The `token`, `pair` and `oauth` commands can run while the server does: both take a
+lock on the empty file `.lock` in the data folder for each write. If the folder can't
+lock files (some network shares can't), the server says so in its log.
+
 Only `--admin` (device) tokens can approve proposals, undo, sync, export the
 library or read the audit log.
 
@@ -1308,7 +1312,7 @@ MCP tool `backfill_recipe_photos` turns them into server-hosted photos once:
 | Argument | Meaning |
 | --- | --- |
 | `dry_run` | Default `true`: report only. `false` stores the photos and sets every pointer in **one** change set. |
-| `source_dir` | Folder holding the export's images. Default `<data dir>/import-images` (put the export's `images` folder in it, or the whole export). |
+| `source_dir` | Folder holding the export's images. It has to be inside the data directory. Default `<data dir>/import-images` (put the export's `images` folder in it, or the whole export). |
 | `limit` | Most recipes to look at per run (default 5000, at most 20000); at most 300 web addresses are fetched per run. |
 
 A reference is looked for as `<source_dir>/<reference>`, then `<source_dir>/images/<file name>`, then `<source_dir>/<file name>`,
