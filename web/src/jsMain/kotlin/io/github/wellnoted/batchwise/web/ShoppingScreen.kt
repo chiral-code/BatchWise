@@ -57,8 +57,9 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
         if ("kroger" in providers) Button(attrs = { classes("btn", "outlined"); if (model.busy) disabled(); onClick { scope.launch { cart = model.kroger() } } }) { Icon("i-shopping"); Text("Kroger cart") }
         Button(attrs = { classes("btn", "text"); onClick { asText = true } }) { Text("As text") }
         if (model.checked.isNotEmpty()) {
-            if (!model.onTrip) Button(attrs = { classes("btn"); if (model.busy) disabled(); onClick { scope.launch { model.putAwayChecked() } } }) { Text("Put away ${model.checked.size} checked") }
-            Button(attrs = { classes("btn", "text"); onClick { model.clearChecks() } }) { Text("Uncheck all") }
+            val bought = model.toPutAway.size
+            if (!model.onTrip && bought > 0) Button(attrs = { classes("btn"); if (model.busy) disabled(); onClick { scope.launch { model.putAwayChecked() } } }) { Text("Put away $bought checked") }
+            Button(attrs = { classes("btn", "text"); onClick { scope.launch { model.clearChecks() } } }) { Text("Uncheck all") }
         }
     }
     ActionBanner(model.last, model.busy) { model.undo() }
@@ -68,7 +69,7 @@ fun ShoppingScreen(model: ShoppingModel, household: Household) {
             Button(attrs = { classes("btn", "text"); onClick { model.error = null } }) { Text("Dismiss") }
         }
     }
-    P(attrs = { classes("small", "muted") }) { Text("Check-offs are kept in this browser for now; phones keep their own until the household list is shared.") }
+    P(attrs = { classes("small", "muted") }) { Text("Everyone in the household sees what's checked off here and on their phones.") }
 
     val list = model.list
     if (list == null) { P(attrs = { classes("muted") }) { Text("Loading…") }; return }
@@ -115,7 +116,7 @@ private fun ShopLine(model: ShoppingModel, l: ListLine, store: String, household
     val done = l.key in model.checked
     Li(attrs = { classes("shop-line"); if (done) classes("done") }) {
         Label(attrs = { classes("eat", "grow") }) {
-            Input(InputType.Checkbox, attrs = { checked(done); onChange { model.toggle(l.key) } })
+            Input(InputType.Checkbox, attrs = { checked(done); onChange { scope.launch { model.toggle(l.key) } } })
             Div {
                 P { Text(l.name) }
                 val detail = listOfNotNull(l.buy ?: l.need, (l.atHome - l.notes.toSet()).joinToString().takeIf { it.isNotEmpty() }, l.notes.joinToString().takeIf { it.isNotEmpty() }).joinToString(" · ")

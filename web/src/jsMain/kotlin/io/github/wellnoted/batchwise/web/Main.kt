@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.people.Avatars
+import io.github.wellnoted.batchwise.core.state.Change
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
@@ -131,6 +132,11 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
             inbox.load()
             LiveUpdates(api, me.lastSeq, pending).run(visible = { document.asDynamic().visibilityState == "visible" }) { head ->
                 pending = head.pendingProposals
+                // Someone is shopping: a check-off changes nothing but the list.
+                if (!head.truncated && Change.SetListCheck.isOnly(head.keys)) {
+                    if (router.place == Place.Shopping && shopping.list != null) shopping.load()
+                    return@run
+                }
                 overview.load(me.today)
                 inbox.load()
                 if (router.place == Place.Proposals && proposals.proposals != null) proposals.load()

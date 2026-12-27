@@ -28,11 +28,11 @@ class LastAction(private val api: BatchWiseApi) {
     var shown by mutableStateOf(0)
         private set
     private var events: List<String> by mutableStateOf(emptyList())
-    private var onUndone: () -> Unit = {}
+    private var onUndone: suspend () -> Unit = {}
 
     val canUndo: Boolean get() = events.isNotEmpty()
 
-    fun show(text: String, answers: List<JsonElement> = emptyList(), onUndone: () -> Unit = {}) {
+    fun show(text: String, answers: List<JsonElement> = emptyList(), onUndone: suspend () -> Unit = {}) {
         note = text
         events = answers.flatMap(::eventIds)
         this.onUndone = onUndone
