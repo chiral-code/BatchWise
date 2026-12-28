@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -40,7 +43,9 @@ import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,8 +69,51 @@ fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, e
             PersonEditor(personId, onSaved = { onBack() })
             if (personId != null) TravelSection(personId)
             extras()
+            if (personId != null) RemovePersonSection(personId, onRemoved = onBack)
         }
     }
+}
+
+/** Takes someone out of the household, after asking. */
+@Composable
+private fun RemovePersonSection(personId: String, onRemoved: () -> Unit) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val loaded by rememberQuery(personId) { (store.household() ?: Household()) to (ThisPhone.personId(store) == personId) }
+    val (h, mine) = loaded ?: return
+    val name = h.person(personId)?.name ?: return
+    val whyNot = PeopleChanges.whyNot(h, personId)
+    var asking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        OutlinedButton(
+            onClick = { asking = true }, enabled = whyNot == null, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        ) { Text("Remove from household") }
+        (error ?: whyNot)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+    if (asking) AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text("Remove $name?") },
+        text = {
+            Text(
+                "$name comes off the household and off meals from today on. Meals planned only for them are removed. What they already ate stays in the record." +
+                    (if (mine) "\n\nThis phone is set to $name, so it will belong to no one until you pick someone else." else ""),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                asking = false
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { c.store.removePerson(personId, Dates.today().toString()) } }
+                        .onSuccess { UndoBus.offer("Removed $name", it); onRemoved() }
+                        .onFailure { error = it.message ?: "Couldn't remove $name" }
+                }
+            }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+    )
 }
 
 /** The parts of a person's settings, so the setup wizard can show them a few at a time. */

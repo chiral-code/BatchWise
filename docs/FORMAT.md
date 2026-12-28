@@ -156,8 +156,8 @@ A backup is a zip that holds a whole household. Phones and servers write the sam
 | --- | --- |
 | `backup.json` | What the file says about itself: `format` (`"batchwise-backup"`), `version` (1), `createdAt`, `source` (`server` or `phone`), `reason` (`download`, `daily` or `before-restore`), and how many recipes, foods, people, meals, kitchen items and photos there are. `photos` is how many the household names and `photosInFile` how many are here. |
 | `library.json` | The recipes and foods, as the document this page describes |
-| `household.json` | Everything else: people, plan, what was eaten, drinks, water, kitchen, shopping list, stores, products and settings, and which photo (by SHA-256) belongs to which recipe or kitchen item |
-| `phone.json` | Only from a phone: its favorite recipes, and which recipes are another size of one that's shown |
+| `household.json` | Everything else: people, plan, what was eaten, drinks, water, kitchen, shopping list and what's checked off it, stores, products and settings, and which photo (by SHA-256) belongs to which recipe or kitchen item |
+| `phone.json` | Only from a phone: its favorite recipes, which recipes are another size of one that's shown, and `myList`, the person's own shopping list (`[{id, name, checked}]`). Without `myList`, restoring leaves the phone's list as it is |
 | `images/<sha256>` | Each photo once, named by the SHA-256 of its bytes. Optional. |
 
 A reader refuses a `version` newer than it knows, ignores entries and fields it doesn't know, and reads entries only by

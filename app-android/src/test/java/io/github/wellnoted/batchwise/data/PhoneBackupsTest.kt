@@ -29,12 +29,18 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.routing
 import io.ktor.server.routing.get
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -134,6 +140,40 @@ class PhoneBackupsTest {
         assertEquals(emptySet(), new.store.favorites())
         assertNull(new.backups.lastRestore())
         assertEquals(0, new.images.listFiles { f -> f.name.startsWith("restored-") }!!.size)
+    }
+
+    @Test
+    fun aPersonsOwnListAndTheCheckOffsComeBackAndAnOlderBackupLeavesTheListAlone() {
+        val p = Phone().apply { fill() }
+        val week = RangeList.listKey("2026-10-19", "2026-10-25")
+        MyList.add(p.store, "Stamps")
+        p.store.setChecked(week, "beans", true)
+        val file = p.save()
+
+        MyList.add(p.store, "Tape")
+        p.store.setChecked(week, "beans", false)
+        assertTrue(p.backups.restore(p.offer(file)).changed)
+        assertEquals(listOf("Stamps"), MyList.items(p.store).map { it.name })
+        assertEquals(setOf("beans"), p.store.checkedItems(week))
+        p.backups.undo()
+        assertEquals(listOf("Stamps", "Tape"), MyList.items(p.store).map { it.name })
+        assertEquals(emptySet(), p.store.checkedItems(week))
+
+        // A backup from before the phone had a list of its own says nothing about it.
+        p.store.setChecked(week, "beans", true)
+        val old = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { zip ->
+                ZipInputStream(ByteArrayInputStream(file)).use { from ->
+                    generateSequence { from.nextEntry }.forEach { e ->
+                        val bytes = from.readBytes()
+                        zip.putNextEntry(ZipEntry(e.name))
+                        zip.write(if (e.name != "phone.json") bytes else JsonObject(Json.parseToJsonElement(bytes.decodeToString()).jsonObject.also { assertTrue("myList" in it) } - "myList").toString().toByteArray())
+                    }
+                }
+            }
+        }.toByteArray()
+        assertFalse(p.backups.restore(p.offer(old)).changed)
+        assertEquals(listOf("Stamps", "Tape"), MyList.items(p.store).map { it.name })
     }
 
     @Test

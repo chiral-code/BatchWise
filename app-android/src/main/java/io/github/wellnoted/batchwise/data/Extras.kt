@@ -53,6 +53,12 @@ object Extras {
     /** The hand-added items behind a list line. */
     fun idsOf(item: ListItem): List<String> = item.sources.filter { it.startsWith("extra:") }.map { it.removePrefix("extra:") }
 
+    /** Whether a line is only one-off hand-added items, so [bought] takes all of it off the list. */
+    fun goesOnceBought(store: Store, item: ListItem): Boolean {
+        val ids = idsOf(item).toSet()
+        return ids.isNotEmpty() && ids.size == item.sources.size && store.extras().none { it.id in ids && it.keep }
+    }
+
     /**
      * Checking off a line bought a one-off hand-added item, so it comes off the
      * list (undoably). Items kept for every trip stay.

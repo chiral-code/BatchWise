@@ -79,6 +79,40 @@ class WebShoppingTest {
     }
 
     @Test
+    fun checkOffsAreTheHouseholdsAndStayOutOfTheHistory() {
+        val dir = Files.createTempDirectory("bw-web-checks")
+        val store = FileStore(dir)
+        val service = BatchWiseService(store)
+        val today = service.today()
+        runBlocking {
+            service.submit(Principal.admin("setup", "setup"), "seed", listOf(Change.UpsertExtraItem(io.github.wellnoted.batchwise.core.shopping.ExtraItem("x1", "Candles"))))
+            store.updateTokens { it + TokenRecord("dev", "Laptop", Tokens.hash(device), Tokens.parseScopes(listOf("all=direct")), admin = true, createdAt = "t") }
+        }
+        testApplication {
+            application { batchWiseModule(service, Config.fromEnv(mapOf("BATCHWISE_DATA_DIR" to dir.toString())), PageFetcher()) }
+            suspend fun check(body: String) = client.post("/api/lists/checks") { bearerAuth(device); setBody(body) }
+            suspend fun list(field: String, to: String = today) = Json.parseToJsonElement(client.get("/api/shopping-list?from=$today&to=$to") { bearerAuth(device) }.bodyAsText())
+                .jsonObject[field]!!.jsonArray.map { it.jsonPrimitive.content }
+
+            assertEquals(HttpStatusCode.OK, check("""{"from":"$today","to":"$today","items":["candles","tape"]}""").status)
+            check("""{"from":"$today","to":"$today","items":["tape"],"checked":false}""")
+            check("""{"from":"$today","to":"$today","items":["candles"],"putAway":true}""")
+            assertEquals(listOf("candles"), list("checked"))
+            assertEquals(listOf("candles"), list("putAway"))
+            assertEquals(emptyList(), list("checked", to = IsoDates.plusDays(today, 1)), "other dates are another list")
+
+            val history = Json.parseToJsonElement(client.get("/api/audit") { bearerAuth(device) }.bodyAsText()).jsonArray
+            assertEquals(listOf("seed"), history.map { it.jsonObject["summary"]!!.jsonPrimitive.content })
+            assertEquals(4, store.readAudit(10).size, "they're recorded all the same, for phones to fetch")
+
+            assertEquals(HttpStatusCode.BadRequest, check("""{"from":"$today","to":"$today","items":[]}""").status)
+            assertEquals(HttpStatusCode.BadRequest, check("""{"from":"soon","to":"$today","items":["candles"]}""").status)
+            assertEquals(HttpStatusCode.Unauthorized, client.post("/api/lists/checks") { setBody("""{"from":"$today","to":"$today","items":["candles"]}""") }.status)
+        }
+        assertEquals(listOf("candles"), FileStore(dir).snapshot.data.listChecks.values.first().toList(), "kept when the server starts again")
+    }
+
+    @Test
     fun theListLeavesOutPastMealsAndBuysABatchWhole() = runBlocking<Unit> {
         val service = BatchWiseService(FileStore(Files.createTempDirectory("bw-batch-shop")))
         val today = service.today()

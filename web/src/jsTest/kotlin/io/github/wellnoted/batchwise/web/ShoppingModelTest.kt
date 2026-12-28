@@ -13,17 +13,30 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ShoppingModelTest {
-    private class MemoryChecks : CheckStore {
-        val saved = mutableMapOf<String, Set<String>>()
-        override fun read(key: String) = saved[key].orEmpty()
-        override fun write(key: String, keys: Set<String>) { saved[key] = keys }
-    }
-
     private class Server : Transport {
         val calls = mutableListOf<Triple<String, String, String?>>()
         val answers = mutableMapOf<String, HttpResult>()
+        val checks = mutableMapOf<String, MutableSet<String>>()
+        val away = mutableMapOf<String, MutableSet<String>>()
+        var refuse = false
         override suspend fun send(method: String, path: String, body: String?, headers: Map<String, String>): HttpResult {
             calls += Triple(method, path, body)
+            // Check-offs are kept by list, and come back with it, as the server does.
+            if (path == "/api/lists/checks") {
+                if (refuse) return HttpResult(503, """{"error":"The server is busy"}""")
+                val b = Json.parseToJsonElement(body!!).jsonObject
+                fun field(k: String) = b[k]?.jsonPrimitive?.content
+                val kept = (if (field("putAway") == "true") away else checks).getOrPut("${field("from")}..${field("to")}@${field("trip") ?: ""}") { mutableSetOf() }
+                val items = b["items"]!!.jsonArray.map { it.jsonPrimitive.content }
+                if (field("checked") == "true") kept += items else kept -= items.toSet()
+                return HttpResult(200, """{"status":"applied","changes":[],"auditId":"check"}""")
+            }
+            if (path.startsWith("/api/shopping-list?")) {
+                val q = path.substringAfter('?').split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+                val key = "${q["from"]}..${q["to"]}@${q["trip"] ?: ""}"
+                fun keys(m: Map<String, Set<String>>) = m[key].orEmpty().joinToString(",", "[", "]") { "\"$it\"" }
+                return HttpResult(200, answers.getValue("GET /api/shopping-list").body.trim().dropLast(1) + ""","checked":${keys(checks)},"putAway":${keys(away)}}""")
+            }
             // The most specific matching route wins.
             return answers.entries.filter { "$method $path".startsWith(it.key) }.maxByOrNull { it.key.length }?.value
                 ?: HttpResult(404, """{"error":"no route $method $path"}""")
@@ -45,15 +58,14 @@ class ShoppingModelTest {
 
     @Test
     fun theListIsForTheWeekAndCheckOffsBelongToItsDates() = runTest {
-        val checks = MemoryChecks()
         val s = server()
-        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04", checks)
+        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04")
         model.load()
         assertEquals("/api/shopping-list?from=2026-11-02&to=2026-11-08", s.calls.last().second)
         assertEquals(listOf("Spinach", "Paper towels", "Black beans", "Salt"), model.lines.map { it.third.name })
 
         model.toggle("spinach")
-        assertEquals(setOf("spinach"), checks.saved["bw-checked:2026-11-02:2026-11-08"])
+        assertEquals(mapOf("2026-11-02..2026-11-08@" to setOf("spinach")), s.checks.toMap(), "the household's, not this browser's")
         model.shiftWeeks(1)
         assertTrue(model.checked.isEmpty(), "next week's list has its own check-offs")
         model.shiftWeeks(-1)
@@ -61,9 +73,31 @@ class ShoppingModelTest {
     }
 
     @Test
+    fun whatAPhoneChecksOffShowsHereAndAnUnsentCheckIsTakenBack() = runTest {
+        val s = server()
+        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04")
+        model.load()
+        s.checks["2026-11-02..2026-11-08@"] = mutableSetOf("beans")
+        model.load()
+        assertEquals(setOf("beans"), model.checked)
+
+        s.refuse = true
+        model.toggle("spinach")
+        assertEquals("The server is busy", model.error)
+        assertEquals(setOf("beans"), model.checked)
+        model.clearChecks()
+        assertEquals(setOf("beans"), model.checked)
+        s.refuse = false
+        model.clearChecks()
+        assertTrue(model.checked.isEmpty() && model.error == null)
+        model.load()
+        assertTrue(model.checked.isEmpty())
+    }
+
+    @Test
     fun routingExtrasAndPuttingAway() = runTest {
         val s = server()
-        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04", MemoryChecks())
+        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04")
         model.load()
         val beans = model.lines.single { it.third.key == "beans" }.third
         model.route(beans, "home", "home")
@@ -85,11 +119,12 @@ class ShoppingModelTest {
         val bought = Json.parseToJsonElement(s.calls.last { it.second == "/api/inventory/purchases" }.third!!).jsonObject["items"]!!.jsonArray
         assertEquals(listOf("Spinach", "Black beans"), bought.map { it.jsonObject["name"]!!.jsonPrimitive.content })
         assertEquals(listOf("300 G", "2 CAN"), bought.map { b -> b.jsonObject["quantity"]!!.jsonObject.let { "${it["amount"]!!.jsonPrimitive.double.toInt()} ${it["unit"]!!.jsonPrimitive.content}" } }, "in the amounts bought")
-        assertTrue(model.checked.isEmpty(), "put-away lines are unchecked")
-        assertFalse(model.putAwayChecked(), "nothing checked, nothing to do")
+        assertEquals(setOf("spinach", "beans"), s.away.values.single().toSet(), "so nobody puts them away again")
+        assertEquals(setOf("spinach", "beans", "salt"), model.checked, "they're still bought")
+        assertFalse(model.putAwayChecked(), "nothing left to put away")
         model.undo()
         assertTrue(s.calls.any { it.second == "/api/audit/bought/undo" })
-        assertEquals(setOf("spinach", "beans", "salt"), model.checked, "and checked off again, since they're still in the bags")
+        assertEquals(listOf("spinach", "beans"), model.toPutAway.map { it.key }, "to put away again, since they're still in the bags")
     }
 
     @Test
@@ -98,7 +133,7 @@ class ShoppingModelTest {
             answers["POST /api/tools/walmart_cart_links"] = HttpResult(200, """{"result":{"urls":["https://affil.walmart.com/cart/addToCart?items=1"],"lines":[{"sku":"1","name":"Spinach","quantity":1}],"unmapped":["Paper towels"],"notes":[]}}""")
             answers["POST /api/tools/kroger_cart"] = HttpResult(200, """{"result":{"status":"not_connected","lines":[],"unmapped":[],"notes":["Connect first"],"authorizeUrl":"https://api.kroger.com/v1/connect/oauth2/authorize?x"}}""")
         }
-        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04", MemoryChecks())
+        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04")
         val w = model.walmart()!!
         assertEquals(1, w.urls.size)
         assertEquals(listOf("1 × Spinach"), w.added)
@@ -112,7 +147,7 @@ class ShoppingModelTest {
 
     @Test
     fun theListAsText() = runTest {
-        val model = ShoppingModel(BatchWiseApi(server()), "2026-11-04", MemoryChecks())
+        val model = ShoppingModel(BatchWiseApi(server()), "2026-11-04")
         model.load()
         model.toggle("beans")
         val text = model.asText(mapOf("walmart" to "Walmart"))
@@ -126,8 +161,7 @@ class ShoppingModelTest {
         s.answers["POST /api/tools/walmart_cart_links"] = HttpResult(200, """{"result":{"urls":["https://walmart.example/cart"],"lines":[],"unmapped":[],"notes":[]}}""")
         s.answers["POST /api/tools/kroger_cart"] = HttpResult(200, """{"result":{"status":"added","lines":[],"unmapped":[],"notes":[],"authorize_url":"https://kroger.example/connect"}}""")
         var trip: String? = "trip-ande"
-        val checks = MemoryChecks()
-        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04", checks) { trip }
+        val model = ShoppingModel(BatchWiseApi(s), "2026-11-04") { trip }
         model.load()
         assertEquals("/api/shopping-list?from=2026-11-02&to=2026-11-08&trip=trip-ande", s.calls.last().second)
 

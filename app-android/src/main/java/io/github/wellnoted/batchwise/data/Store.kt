@@ -17,6 +17,7 @@ import io.github.wellnoted.batchwise.core.matching.Candidate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.core.state.EatenMark
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
@@ -81,7 +82,7 @@ object DrinkCounts {
  * inverse in `change_log` (the undo history and future sync outbox). Engine
  * models are stored as JSON via [AppJson].
  *
- * Device bookkeeping (list checkoffs, cart pushes, photo paths, the matching
+ * Device bookkeeping (cart pushes, photo paths, the matching
  * review queue) is written directly and isn't logged.
  *
  * [changes] ticks after every write so screens can reload. What screens and
@@ -92,6 +93,9 @@ object DrinkCounts {
 class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) {
     val db = AppDatabase(driver)
     private val q: AppQueries = db.appQueries
+
+    /** Held by whoever is syncing this household. */
+    internal val syncing = Any()
 
     private val _changes = MutableStateFlow(0L)
     val changes: StateFlow<Long> = _changes.asStateFlow()
@@ -225,6 +229,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val imageIds = linkedSetOf<String>()
         val inventoryImageKeys = linkedSetOf<String>()
         val itemCategoryKeys = linkedSetOf<String>()
+        val checkedLists = linkedSetOf<String>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
             is Change.SetRecipePairings -> recipeIds += c.recipeId
@@ -252,6 +257,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.SetAttendeeAmounts -> planIds += c.entryId
             is Change.UpsertExtraItem -> extraIds += c.item.id
             is Change.DeleteExtraItem -> extraIds += c.id
+            is Change.SetListCheck -> checkedLists += c.list
             is Change.SetEaten -> eatenKeys += c.entryId to c.personId
             is Change.UpsertPlannedDrink -> drinkIds += c.drink.id
             is Change.DeletePlannedDrink -> { drinkIds += c.id; drinkCountsOf += c.id }
@@ -303,6 +309,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                         drinkCountKeys.mapNotNull { (drink, person) -> q.drinkCount(drink, person).executeAsOneOrNull()?.let { DrinkCount(it.drink_id, it.person_id, it.count) } }
                     ).distinctBy { it.key },
                 water = waterKeys.mapNotNull { (person, date) -> q.waterDay(person, date).executeAsOneOrNull()?.let { WaterDay(it.person_id, it.date, decodeAdds(it.adds)) } },
+                listChecks = checkedLists.associateWith(::checkedItems).filterValues { it.isNotEmpty() },
             ),
         )
     }
@@ -330,6 +337,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         }
         diff(before.data.water, after.data.water, { it.key }, { q.setWaterDay(it.personId, it.date, AppJson.encodeToString(ADDS, it.addsMl)) }) { key ->
             before.data.water.firstOrNull { it.key == key }?.let { q.clearWaterDay(it.personId, it.date) }
+        }
+        if (after.data.listChecks != before.data.listChecks) Change.SetListCheck.between(before.data.listChecks, after.data.listChecks).forEach { c ->
+            c.items.forEach { q.setCheck(c.list, it, if (c.checked) 1L else 0L) }
         }
         if (after.data.household != before.data.household) {
             q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
@@ -475,20 +485,22 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             drinks = plannedDrinks(FIRST_DAY, LAST_DAY),
             drinkCounts = drinkCounts(FIRST_DAY, LAST_DAY),
             water = water(FIRST_DAY, LAST_DAY),
+            listChecks = listChecks(),
         ),
     )
 
     /** Replaces all household data with a server snapshot (first sync on an empty device, or after the server was restored). */
     fun replaceWith(snapshot: Snapshot) = write {
-        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater()
+        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater(); q.wipeChecks()
         q.deleteMetaLike("$PHOTO_SERVER%")
         q.deleteMetaLike("$INVENTORY_PHOTO_SERVER%")
         q.deleteMetaLike("$ITEM_CATEGORY%")
         synchronized(recipeCache) { recipeCache.clear() }
         listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
-        // Every Eaten mark now came from the server, so there's nothing local left to share back.
+        // Every Eaten mark and check-off now came from the server, so there's nothing local left to share back.
         q.setMeta(META_EATEN_SHARED, "1")
+        q.setMeta(META_CHECKS_SHARED, "1")
         q.touchedRemotely(EVERYTHING)
     }
 
@@ -701,6 +713,16 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun drinkCounts(from: IsoDate, to: IsoDate): List<DrinkCount> =
         q.drinkCountsBetween(from, to).executeAsList().map { DrinkCount(it.drink_id, it.person_id, it.count) }
 
+    /** Takes someone out of the household and off what's planned from [today] on, as one change ([PeopleChanges.remove]). */
+    fun removePerson(personId: String, today: IsoDate): Long? = atomically {
+        val h = household() ?: throw IllegalArgumentException("there's no household yet")
+        val name = h.person(personId)?.name ?: personId
+        commit("Remove $name", PeopleChanges.remove(
+            h, personId, today, planEntries(today, LAST_DAY), plannedDrinks(today, LAST_DAY), eaten(today, LAST_DAY),
+            drinkCounts(today, LAST_DAY).filter { it.count > 0 }.map { it.drinkId to it.personId }.toSet(),
+        ))
+    }
+
     /**
      * Records how many of a planned drink [personId] had, as a logged change that syncs and can be undone.
      * None takes them off the drink, and the drink off the plan when nobody's left who had any.
@@ -726,11 +748,23 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun inventory(): List<InventoryItem> = q.allInventoryJson().executeAsList().map { AppJson.decodeFromString(InventoryItem.serializer(), it) }
 
-    // ---- Shopping (device bookkeeping) ----
+    // ---- Shopping ----
 
+    /** What's checked off a list, by anyone in the household. */
     fun checkedItems(listKey: String): Set<String> = q.checksFor(listKey).executeAsList().toSet()
 
-    fun setChecked(listKey: String, itemKey: String, checked: Boolean) = write { q.setCheck(listKey, itemKey, if (checked) 1L else 0L) }
+    private fun listChecks(): Map<String, Set<String>> = q.allChecks().executeAsList().groupBy({ it.list_key }, { it.item_key }).mapValues { it.value.toSet() }
+
+    /** Checks items off a list, or unchecks them, for the whole household. Returns null when they already were. */
+    fun setChecked(listKey: String, itemKeys: Collection<String>, checked: Boolean): Long? {
+        val had = checkedItems(listKey)
+        val changed = itemKeys.distinct().filter { (it in had) != checked }
+        return if (changed.isEmpty()) null else commit(Change.SetListCheck.SUMMARY, listOf(Change.SetListCheck(listKey, changed, checked)))
+    }
+
+    fun setChecked(listKey: String, itemKey: String, checked: Boolean): Long? = setChecked(listKey, listOf(itemKey), checked)
+
+    // Cart pushes are this device's own.
 
     fun cartPush(providerId: String, listKey: String): CartPush? =
         q.cartPush(providerId, listKey).executeAsOneOrNull()?.let { AppJson.decodeFromString(CartPush.serializer(), it) }
@@ -822,6 +856,18 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         return commit("Share Eaten marks from this phone", marks.map { Change.SetEaten(it.entry_id, it.person_id, it.date, true) })
     }
 
+    /**
+     * Check-offs from before they synced lived only on this phone. Logs the ones on lists that haven't ended,
+     * once, so the next sync shares them. Returns the log id, or null when there was nothing to share.
+     */
+    fun shareLocalChecks(today: IsoDate = java.time.LocalDate.now().toString()): Long? {
+        if (meta(META_CHECKS_SHARED) != null) return null
+        // A list's key ends in its last day, and in its trip for a trip's list.
+        val current = listChecks().filterKeys { it.substringAfterLast("..").take(10) >= today }
+        setMeta(META_CHECKS_SHARED, "1")
+        return commit(Change.SetListCheck.SUMMARY, current.map { (list, items) -> Change.SetListCheck(list, items.toList()) })
+    }
+
     // ---- Meta ----
 
     fun meta(key: String): String? = q.meta(key).executeAsOneOrNull()
@@ -837,6 +883,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         private val KEYS = ListSerializer(String.serializer())
         private val ADDS = ListSerializer(Double.serializer())
         private const val META_EATEN_SHARED = "eaten_shared"
+        private const val META_CHECKS_SHARED = "checks_shared"
         private const val META_AVATARS_SHARED = "avatars_shared"
 
         /** Meta key prefixes for server photos: the pointer from the server, and what this phone downloaded. */

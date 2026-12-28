@@ -62,7 +62,7 @@ class PhoneBackups(
     private fun snapshot(here: PhotoSync.OnPhone): Snapshot = store.atOneMoment { store.wholeSnapshot() }
         .let { s -> s.copy(data = s.data.copy(recipeImages = s.data.recipeImages + here.recipes)) }
 
-    private fun phoneData() = PhoneData(store.favorites().sorted(), variants())
+    private fun phoneData() = PhoneData(store.favorites().sorted(), variants(), MyList.items(store))
 
     private fun variants(): Map<String, String> = store.summaries().mapNotNull { r -> r.variantOf?.let { r.id to it } }.toMap()
 
@@ -157,7 +157,7 @@ class PhoneBackups(
         }
         store.atomically {
             val before = phoneData()
-            val changed = phone != null && phone != before
+            val changed = phone != null && phone.over(before) != before
             if (changed) setPhoneData(phone!!)
             if (done.auditId != null || changed) remember(LastRestore(clock().toString(), offer.info.createdAt, done.auditId, phone = before.takeIf { changed }))
         }
@@ -202,7 +202,7 @@ class PhoneBackups(
                     val now = snapshot(here)
                     val (photos, rest) = Restore.changes(now, backup, have::contains).partition { it is Change.SetRecipeImage }
                     val before = phoneData()
-                    if (photos.isEmpty() && rest.isEmpty() && (phone == null || phone == before)) return@atomically Restored(false, missing)
+                    if (photos.isEmpty() && rest.isEmpty() && (phone == null || phone.over(before) == before)) return@atomically Restored(false, missing)
                     val paths = store.summaries().associate { it.id to it.imagePath }
                     val parts = parts(rest, now)
                     val ids = parts.mapIndexedNotNull { i, part -> store.commit(if (parts.size == 1) summary else "$summary, part ${i + 1} of ${parts.size}", part) }
@@ -224,11 +224,15 @@ class PhoneBackups(
         throw BackupProblem(e.message ?: Backups.NOT_A_BACKUP)
     }
 
+    /** What restoring this leaves on the phone: a backup from before the phone's own shopping list leaves that as it is. */
+    private fun PhoneData.over(now: PhoneData) = if (myList == null) copy(myList = now.myList) else this
+
     private fun setPhoneData(d: PhoneData) {
         val now = store.favorites()
         (now - d.favorites.toSet()).forEach { store.setFavorite(it, false) }
         (d.favorites - now).forEach { store.setFavorite(it, true) }
         if (variants() != d.variants) store.setVariants(d.variants)
+        d.myList?.let { if (MyList.items(store) != it) MyList.set(store, it) }
     }
 
     /**

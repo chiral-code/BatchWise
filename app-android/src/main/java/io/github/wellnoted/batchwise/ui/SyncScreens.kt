@@ -215,7 +215,7 @@ internal fun ServerConnectForm(
             }, modifier = Modifier.fillMaxWidth()) { Text("Scan pairing code") }
             Text("Another phone in the household can show a pairing code under Add another phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    joining?.let { link -> JoinServerDialog(link) { joined -> joining = null; if (joined) onConnected() } }
+    joining?.let { link -> JoinServerDialog(link) { joined -> joining = null; if (joined == Joined.HOUSEHOLD) onConnected() } }
 }
 
 /** Changes agents proposed through the server, waiting for a person. */

@@ -85,6 +85,7 @@ class RestoreTest {
                 drinks = drinks,
                 drinkCounts = drinks.flatMap { d -> d.people.filter { p -> people.any { it.id == p } }.map { DrinkCount(d.id, it, 1.0 + r.nextInt(2)) } }.few(),
                 water = listOf("sam", "alex").few().map { WaterDay(it, "2026-10-01", listOf(250.0 + r.nextInt(2) * 100)) },
+                listChecks = listOf("2026-10-05..2026-10-11", "away:2026-10-05..2026-10-11").few().associateWith { listOf("rice", "egg", "salt").few().toSet() }.filterValues { it.isNotEmpty() },
             ),
         )
     }
@@ -97,7 +98,7 @@ class RestoreTest {
         return listOf(
             s.library.recipes.associateBy { it.id }, s.library.foods.associateBy { it.id }, s.data.plan.associateBy { it.id }, s.data.inventory.associateBy { it.id },
             s.data.ingredientMatches, s.data.extras.toSet(), s.data.eaten.toSet(), s.data.recipeImages, s.data.inventoryImages, s.data.itemCategories,
-            s.data.drinks.toSet(), s.data.drinkCounts.toSet(), s.data.water.toSet(),
+            s.data.drinks.toSet(), s.data.drinkCounts.toSet(), s.data.water.toSet(), s.data.listChecks,
             h.copy(people = emptyList(), stores = emptyList(), products = emptyList(), schedules = emptyMap(), routing = RoutingRules(h.routing.defaultStoreId)),
             h.people.toSet(), h.stores.toSet(), h.products.toSet(), h.schedules, h.routing.byFood,
         )

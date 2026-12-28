@@ -29,7 +29,7 @@ Most meal-prep apps give you one recipe and one portion. BatchWise starts from a
 - **A prep session, not a recipe.** *Prep session* merges the recipes you picked into one timed cooking run. *Cooking Mode* walks through every step across all of them, starts hands-free timers, and shows exactly the ingredients each step needs.
 - **Flexible eating days.** Three meals and a snack, 16:8, one meal a day, or your own shape. Days are never locked, and you can plan, shop for, or edit any date range, past or future.
 - **What's at home.** Track the fridge, freezer and pantry in counts and levels like *opened* or *low*, with use-by hints. Shopping lists subtract what you already have.
-- **Shopping that matches the store.** Lists group by aisle and by store, and carry quantities in the units you choose, metric or imperial.
+- **Shopping that matches the store.** Lists group by aisle and by store, and carry quantities in the units you choose, metric or imperial. Everyone in the household sees what's checked off. Keep a list of your own beside it, or switch to another household's.
 - **Works offline, on its own.** No account, no analytics, no server needed. Your recipes, photos and plans live on the phone.
 - **Bring your own recipes.** Import from a web page, a BatchWise recipe file, or another app's export. A starter set is included in [`samples/`](samples/).
 

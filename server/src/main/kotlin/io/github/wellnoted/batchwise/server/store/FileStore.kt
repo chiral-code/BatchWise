@@ -266,6 +266,11 @@ class FileStore(private val dir: Path) {
     /** The newest [limit] events. */
     fun readAudit(limit: Int): List<AuditEvent> = audit.read { all -> (maxOf(0, all.size - limit) until all.size).toList() }
 
+    /** The last [limit] events a person would look for in the history, oldest first: all but check-offs on a shopping list. */
+    fun history(limit: Int): List<AuditEvent> = audit.read { all ->
+        all.indices.reversed().asSequence().filterNot { Change.SetListCheck.isOnly(all[it].keys) }.take(limit).toList().asReversed()
+    }
+
     fun auditAfter(seq: Long, limit: Int): List<AuditEvent> =
         audit.read { all -> all.indices.filter { all[it].seq > seq }.take(limit) }
 

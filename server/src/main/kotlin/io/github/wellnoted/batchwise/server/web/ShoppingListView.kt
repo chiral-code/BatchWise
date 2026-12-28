@@ -20,6 +20,10 @@ data class ShoppingListView(
     val notes: List<String> = emptyList(),
     /** Canned bean lines a home-cooked batch covers, which aren't bought (only when the household prefers homemade beans). */
     val homeCooked: List<HomeCookedLine> = emptyList(),
+    /** The keys of the lines someone in the household has checked off as bought. */
+    val checked: List<String> = emptyList(),
+    /** The ones that went into the kitchen since. */
+    val putAway: List<String> = emptyList(),
 ) {
     @Serializable
     data class HomeCookedLine(
@@ -77,6 +81,8 @@ data class ShoppingListView(
             problems = result.problems.map { it.describe() },
             onHand = result.list.onHand,
             notes = result.notes,
+            checked = result.checked.sorted(),
+            putAway = result.putAway.sorted(),
             homeCooked = result.list.homeCooked.map {
                 HomeCookedLine(it.name, it.text(UnitSystem.US), it.neededCookedGrams, it.atHomeGrams, it.toCookGrams, it.dryGrams)
             },

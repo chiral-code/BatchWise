@@ -15,7 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
-/** Runs one sync with the configured server. Does nothing when sync isn't set up. */
+/** Runs one sync with this phone's server, and with those of other households whose lists it shows. Does nothing when there are none. */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         lastStart.set(System.currentTimeMillis())
@@ -24,8 +24,16 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     private suspend fun run(): Result = withContext(Dispatchers.IO) {
+        val main = syncMain()
+        val others = applicationContext.container.others.let { o -> o.all.value.mapNotNull { o.sync(it)?.error } }
+        // Network trouble is retried with backoff. Anything else (a bad token, say) waits for the user.
+        if (runAttemptCount < 5 && (listOfNotNull(main?.error) + others).any { it.contains("HTTP 5") || !it.startsWith("HTTP") }) Result.retry()
+        else Result.success()
+    }
+
+    private fun syncMain(): SyncReport? {
         val store = applicationContext.container.store
-        val client = SyncClient.configured(store) ?: return@withContext Result.success()
+        val client = SyncClient.configured(store) ?: return null
         val report = runCatching { client.sync(photoBudgetMs = SyncClient.WORKER_DOWNLOAD_BUDGET_MS) }.getOrElse {
             SyncReport(java.time.Instant.now().toString(), error = it.message ?: it::class.simpleName)
         }
@@ -34,9 +42,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (report.error == null) runCatching { store.migrateLocalAvatars() }
         // Photos still to come (a big library takes several runs): come back for them.
         if (report.error == null && SyncClient.photosLeft(store) > 0 && runAttemptCount < 5) soon(applicationContext, 60)
-        // Network trouble is retried with backoff. Anything else (a bad token, say) waits for the user.
-        if (report.error != null && runAttemptCount < 5 && (report.error.contains("HTTP 5") || !report.error.startsWith("HTTP"))) Result.retry()
-        else Result.success()
+        return report
     }
 
     companion object {

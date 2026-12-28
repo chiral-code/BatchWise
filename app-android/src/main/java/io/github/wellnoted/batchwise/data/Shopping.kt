@@ -123,8 +123,7 @@ class RangeList(
 
         fun listKey(from: IsoDate, to: IsoDate, tripId: String? = null) = io.github.wellnoted.batchwise.core.cart.CartPushes.listKey(from, to, tripId)
 
-        /** Ticks for what's been put away after shopping, kept beside the list's own ticks. */
-        fun putAwayKey(listKey: String) = "away:$listKey"
+        fun putAwayKey(listKey: String) = io.github.wellnoted.batchwise.core.cart.CartPushes.putAwayKey(listKey)
 
         /** What an item's recipes add up to, in the unit they use. The shopping list shows it as it's bought instead. */
         fun exactNeed(i: ListItem): String? = i.needed?.let { AmountFormat.format(buyable(it)) }

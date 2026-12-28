@@ -10,9 +10,13 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private external fun encodeURIComponent(s: String): String
 
@@ -129,6 +133,14 @@ class BatchWiseApi(private val transport: Transport) {
     suspend fun shoppingList(from: String, to: String, trip: String? = null): ShoppingList =
         get("/api/shopping-list?from=$from&to=$to${tripParam(trip)}", ShoppingList.serializer())
 
+    /** Checks [items] off the list for these dates, or unchecks them. With [putAway], marks them as put away instead. */
+    suspend fun check(from: String, to: String, trip: String?, items: Set<String>, on: Boolean, putAway: Boolean = false) {
+        post("/api/lists/checks", buildJsonObject {
+            put("from", from); put("to", to); trip?.let { put("trip", it) }
+            put("items", JsonArray(items.map(::JsonPrimitive))); put("checked", on); put("putAway", putAway)
+        }.toString())
+    }
+
     private fun tripParam(trip: String?) = if (trip.isNullOrBlank()) "" else "&trip=${enc(trip)}"
 
     suspend fun areas(): List<AreaView> = get("/api/areas", ListSerializer(AreaView.serializer()))
@@ -157,6 +169,9 @@ class BatchWiseApi(private val transport: Transport) {
     suspend fun changes(summary: String, changes: List<io.github.wellnoted.batchwise.core.state.Change>) {
         send("POST", "/api/changes", WebJson.encodeToString(ChangeSetBody.serializer(), ChangeSetBody(summary, changes)), JsonObject.serializer())
     }
+
+    /** Takes someone out of the household. The server takes them off upcoming meals and drinks in the same change. */
+    suspend fun removePerson(id: String) { delete("/api/household/people/${enc(id)}") }
 
     suspend fun devices(): List<DeviceInfo> = get("/api/devices", ListSerializer(DeviceInfo.serializer()))
 

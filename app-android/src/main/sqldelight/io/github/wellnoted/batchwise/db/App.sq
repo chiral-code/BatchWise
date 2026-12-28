@@ -294,6 +294,12 @@ INSERT OR REPLACE INTO list_check(list_key, item_key, checked) VALUES (?, ?, ?);
 checksFor:
 SELECT item_key FROM list_check WHERE list_key = ? AND checked = 1;
 
+allChecks:
+SELECT list_key, item_key FROM list_check WHERE checked = 1;
+
+wipeChecks:
+DELETE FROM list_check;
+
 cartPush:
 SELECT json FROM cart_push WHERE provider_id = ? AND list_key = ?;
 
@@ -354,8 +360,9 @@ SELECT local_id, summary, keys, undo_of FROM change_log WHERE local_id > ? ORDER
 undoneIds:
 SELECT undo_of FROM change_log WHERE undo_of IS NOT NULL;
 
+-- Check-offs on a shopping list are left out: a trip to the store makes dozens, and unchecking is their undo.
 recentChanges:
-SELECT local_id, at, summary, pushed, undo_of FROM change_log ORDER BY local_id DESC LIMIT ?;
+SELECT local_id, at, summary, pushed, undo_of FROM change_log WHERE keys NOT LIKE '["check:%' ORDER BY local_id DESC LIMIT ?;
 
 latestPlanChange:
 SELECT local_id, at, summary, pushed, undo_of FROM change_log

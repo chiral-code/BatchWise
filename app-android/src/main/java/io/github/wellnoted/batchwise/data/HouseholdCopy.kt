@@ -30,6 +30,7 @@ internal fun copyOf(s: Snapshot): List<Change> = buildList {
     s.data.inventoryImages.forEach { (key, sha) -> add(of(key) { item, food -> Change.SetInventoryImage(item, food, sha) }) }
     s.data.itemCategories.forEach { (key, category) -> add(of(key) { item, food -> Change.SetItemCategory(item, food, category) }) }
     s.data.extras.forEach { add(Change.UpsertExtraItem(it)) }
+    addAll(Change.SetListCheck.between(emptyMap(), s.data.listChecks))
     s.data.plan.forEach { add(Change.UpsertPlanEntry(it)) }
     s.data.eaten.forEach { add(Change.SetEaten(it.entryId, it.personId, it.date)) }
     s.data.drinks.forEach { add(Change.UpsertPlannedDrink(it)) }

@@ -141,7 +141,7 @@ abstract class ScreenTest {
     protected fun tapIcon(description: String) { click(hasContentDescription(description, substring = true)) }
 
     /** Clicks the first match that can be seen: a list keeps rows that have just scrolled out of view. */
-    private fun click(what: SemanticsMatcher) {
+    protected fun click(what: SemanticsMatcher) {
         val all = rule.onAllNodes(what)
         val seen = all.fetchSemanticsNodes().indices.firstOrNull { all[it].isDisplayed() }
             ?: throw AssertionError("Nothing on the screen where ${what.description}. The screen says: ${words()}")

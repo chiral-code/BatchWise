@@ -860,7 +860,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Area | Endpoints |
 | --- | --- |
 | Health | `GET /health` |
-| Household | `GET /household` |
+| Household | `GET /household` · `DELETE /household/people/{id}` (household devices: takes someone out of the household and off meals and drinks from today on that they haven't had) |
 | Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
 | Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's export `recipes.json`. One serving defaults to the household members' combined dinner.) |
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
@@ -871,7 +871,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Processes | `GET /processes?all=` · `GET /processes/attention?within=` · `GET /processes/templates` · `POST /processes` (the `start_process` body) · `POST /processes/{id}/log {"type": "check", "taste": "tart", "ph": 3.2, "next_in_days": 2}` · `POST /processes/{id}/advance {"stage": "Second ferment", "amount": 6}` · `POST /processes/{id}/finish {"location": "fridge"}` · `POST /processes/{id}/discard {"reason": "mould"}` |
 | Cooking | `GET /cookable?people=a,b&servings=&limit=&all=` · `POST /cook` (the `record_cooking` body) · `POST /plan/{id}/eaten {"people": […], "eaten": true}` · `GET /barcode/{code}` |
 | Decisions | `GET /decisions?limit=&offset=` · `POST /decisions {"answers": [{"name": …, "foodId": … or "none"}]}` |
-| Shopping | `GET /shopping-list?from=&to=&subtractInventory=&trip=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=&trip=` · `GET /kroger/status` · `GET /kroger/locations?zip=` · `POST /kroger/location` · `POST /kroger/authorize` (returns `{url}`) · `GET /kroger/callback` (public, one-use `state`) · `POST /kroger/cart` (`{lines:[{sku,quantity,name}]}`; 409 `not_connected`) · `POST /kroger/disconnect` |
+| Shopping | `GET /shopping-list?from=&to=&subtractInventory=&trip=` (with `checked` and `putAway`, the keys of the lines checked off and put away) · `POST /lists/checks` (household devices: `{from,to,items,checked,trip,putAway}`) · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=&trip=` · `GET /kroger/status` · `GET /kroger/locations?zip=` · `POST /kroger/location` · `POST /kroger/authorize` (returns `{url}`) · `GET /kroger/callback` (public, one-use `state`) · `POST /kroger/cart` (`{lines:[{sku,quantity,name}]}`; 409 `not_connected`) · `POST /kroger/disconnect` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
 | Lists | `GET /lists/extras[?trip=]` · `POST /lists/extras[?trip=]` (array of items; `trip` puts them all on that trip's list) · `DELETE /lists/extras/{id}` |

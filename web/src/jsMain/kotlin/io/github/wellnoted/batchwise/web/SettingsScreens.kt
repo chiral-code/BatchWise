@@ -17,6 +17,7 @@ import io.github.wellnoted.batchwise.core.people.CalorieWorkout
 import io.github.wellnoted.batchwise.core.people.Imperial
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.core.people.Sex
 import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import kotlinx.browser.window
@@ -133,9 +134,12 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
     travelling?.let { id -> if (h.person(id) != null) TripDialog(model, h, id, onClose = { travelling = null }, onAddGuest = { trip -> backToTravel = travelling; travelling = null; editing = PersonDraft(null, kind = PersonKind.FRIEND, tripId = trip) }) }
     removing?.let { p ->
         Dialog("Remove ${p.name}?", { removing = null }) {
-            P { Text("${p.name} comes off the household. Meals already planned keep their records, and History can undo it.") }
+            val whyNot = PeopleChanges.whyNot(h, p.id)
+            P { Text(whyNot ?: "${p.name} comes off the household and off meals from today on. Meals planned only for them are removed. What they already ate stays in the record, and History can undo it.") }
+            if (whyNot == null) P(attrs = { classes("muted", "small") }) { Text("Any phone or browser of theirs stays signed in until you remove it under Devices.") }
+            model.error?.let { P(attrs = { classes("error") }) { Text(it) } }
             Div(attrs = { classes("row") }) {
-                Button(attrs = { classes("btn"); if (model.busy) disabled(); onClick { scope.launch { if (model.removePerson(p)) removing = null } } }) { Text("Remove") }
+                Button(attrs = { classes("btn"); if (model.busy || whyNot != null) disabled(); onClick { scope.launch { if (model.removePerson(p)) removing = null } } }) { Text("Remove") }
                 Button(attrs = { classes("btn", "text"); onClick { removing = null } }) { Text("Cancel") }
             }
         }
