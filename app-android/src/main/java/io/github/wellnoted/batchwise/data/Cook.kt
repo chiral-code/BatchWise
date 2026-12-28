@@ -28,17 +28,20 @@ object Cook {
     /**
      * What cooking [entryIds] on [on] does. [cookedGrams] (recipe id → weight
      * of the finished batch, from the portion calculator) sizes each container.
-     * Loads only what core reads: those entries, their recipes, the household,
+     * Loads only what core reads: those entries, their recipes, the other
+     * meals at the same occasions (which share the target out), the household,
      * the inventory and the match memory.
      */
     fun plan(store: Store, catalog: FoodCatalog, entryIds: List<String>, on: IsoDate, cookedGrams: Map<String, Double> = emptyMap(), wholeDish: Set<String> = emptySet(), boxToday: Boolean = false): CookPlan {
         val entries = entryIds.distinct().mapNotNull(store::planEntry)
         val recipes = entries.mapNotNull { (it.source as? MealSource.FromRecipe)?.recipeId }.distinct().mapNotNull(store::recipe)
+        val beside = entries.map { it.date }.distinct().flatMap { store.planEntries(it, it) }
+            .filter { o -> entries.any { it.date == o.date && it.occasionId == o.occasionId } }
         val snapshot = Snapshot(
             library = BatchWiseDocument(recipes = recipes),
             data = HouseholdData(
                 household = store.household() ?: Household(),
-                plan = entries,
+                plan = (entries + beside).distinctBy { it.id },
                 inventory = store.inventory(),
                 ingredientMatches = store.confirmedMatches(),
             ),

@@ -54,6 +54,13 @@ either give that user write access to the dataset, or set the app's *User and Gr
 to a NAS user that owns it. Copy `foods.sqlite` (from `tools/usda-builder`) into it.
 **Everything the server writes lives in this one folder.** Back it up.
 
+The server also saves a copy of the household each day something changed. Set `BATCHWISE_BACKUP_DIR` to a folder on another
+pool to keep those copies, and every photo, somewhere the first pool can't take with it. See [Backups](SERVER.md#backups).
+
+After restoring the folder from a backup, open BatchWise once on every phone in the household while it can reach the
+server. Each phone sees that the server went back and sends again the changes it made since; changes made in the
+browser or by an agent since the backup aren't on any phone's list to send, so check those.
+
 ## 3. Create the app (Apps → Discover Apps → Custom App)
 
 | Setting | Value |

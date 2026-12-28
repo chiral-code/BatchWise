@@ -2,6 +2,11 @@ package io.github.wellnoted.batchwise.core.scaling
 
 import io.github.wellnoted.batchwise.core.Fixtures
 import io.github.wellnoted.batchwise.core.macros.MacroProfile
+import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.food.MapFoodCatalog
+import io.github.wellnoted.batchwise.core.nutrition.Nutrients
+import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe
 import io.github.wellnoted.batchwise.core.recipe.Role
 import io.github.wellnoted.batchwise.core.units.MeasureUnit.*
@@ -53,5 +58,22 @@ class SmartRoundingTest {
         assertEquals("2 cloves", AmountFormat.format(Quantity(2.0, CLOVE)))
         assertEquals("1 cup", AmountFormat.format(Quantity(1.0, CUP)))
         assertEquals("3 leaves", AmountFormat.format(Quantity(3.0, LEAF)))
+    }
+
+    @Test
+    fun aPortionOfACanIsPartOfACan() {
+        assertEquals(0.25, SmartRounding.round(0.25, CAN, Role.CARB))
+        assertEquals(0.125, SmartRounding.round(0.1, CAN, Role.CARB))
+        assertEquals(1.25, SmartRounding.round(1.3, CAN, Role.CARB))
+        assertEquals("¼ can", AmountFormat.format(Quantity(0.25, CAN)))
+    }
+
+    @Test
+    fun aQuarterCanCountsAQuartersCalories() {
+        val chickpeas = Food("chickpeas", "Chickpeas, canned, drained", Nutrients(kcal = 139.0, proteinG = 7.0, fatG = 2.6, carbsTotalG = 22.5), unitWeightsG = mapOf("can" to 253.0), defaultRole = Role.CARB)
+        val curry = Recipe("curry", "Test curry", 4.0, listOf(RecipeIngredient("Chickpeas", "chickpeas", 1.0, CAN, role = Role.CARB)))
+        val portion = PortionSolver.fixed(ResolvedRecipe.resolve(curry, MapFoodCatalog(listOf(chickpeas))), 1.0, MacroProfile.BALANCED.target(600.0)).rounded()
+        assertEquals(Quantity(0.25, CAN), portion.lines.single().quantity)
+        assertEquals(88.0, portion.nutrients.kcal, 1.0)
     }
 }

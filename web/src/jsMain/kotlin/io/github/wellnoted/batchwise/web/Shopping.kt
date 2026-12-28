@@ -8,6 +8,7 @@ import io.github.wellnoted.batchwise.core.inventory.Purchase
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -29,6 +30,8 @@ data class ListLine(
     val extraIds: List<String> = emptyList(),
     val atHome: List<String> = emptyList(),
     val foodId: String? = null,
+    /** What to record when it's put away. Null for a pantry check or something kept at home, which aren't. */
+    val purchase: Purchase? = null,
 )
 
 @Serializable
@@ -43,41 +46,21 @@ data class ShoppingList(
     val onHand: List<String> = emptyList(),
     val notes: List<String> = emptyList(),
     val homeCooked: List<HomeCookedLine> = emptyList(),
+    /** The keys of the lines someone in the household has checked off, on a phone or here. */
+    val checked: List<String> = emptyList(),
+    /** The ones that went into the kitchen since. */
+    val putAway: List<String> = emptyList(),
 )
 
 /** What sending to a store's cart came back with. */
 data class CartOutcome(val title: String, val urls: List<String>, val added: List<String>, val unmapped: List<String>, val notes: List<String>, val connectUrl: String? = null)
 
-/** Where check-offs are kept until the household list syncs them (WEB_APP_PLAN.md section 12): this browser only. */
-interface CheckStore {
-    fun read(key: String): Set<String>
-    fun write(key: String, keys: Set<String>)
-}
-
-/** `localStorage`, which can be missing or refuse (private windows); then check-offs last until the page closes. */
-class LocalCheckStore : CheckStore {
-    private val memory = mutableMapOf<String, Set<String>>()
-    override fun read(key: String): Set<String> = try {
-        kotlinx.browser.window.localStorage.getItem(key)?.split('\n')?.filter { it.isNotEmpty() }?.toSet() ?: memory[key].orEmpty()
-    } catch (_: Throwable) {
-        memory[key].orEmpty()
-    }
-
-    override fun write(key: String, keys: Set<String>) {
-        memory[key] = keys
-        try {
-            if (keys.isEmpty()) kotlinx.browser.window.localStorage.removeItem(key) else kotlinx.browser.window.localStorage.setItem(key, keys.joinToString("\n"))
-        } catch (_: Throwable) {
-            // Kept in memory only.
-        }
-    }
-}
-
 /**
  * The Shopping screen: the list for a range of days, built by the server from the
- * plan and what's at home, grouped by store and section as on the phone.
+ * plan and what's at home, grouped by store and section as on the phone. What's
+ * checked off is the household's too: every phone and browser shows the same.
  */
-class ShoppingModel(private val api: BatchWiseApi, today: String, private val checks: CheckStore = LocalCheckStore(), private val trip: () -> String? = { null }) {
+class ShoppingModel(private val api: BatchWiseApi, today: String, private val trip: () -> String? = { null }) {
     var from by mutableStateOf(Week.monday(today))
         private set
     var to by mutableStateOf(IsoDates.plusDays(Week.monday(today), 6))
@@ -87,41 +70,58 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
     var checked: Set<String> by mutableStateOf(emptySet())
         private set
     var error: String? by mutableStateOf(null)
-    var note: String? by mutableStateOf(null)
+    /** What was just done, with its Undo. */
+    val last = LastAction(api)
+    val note: String? get() = last.note
     var busy by mutableStateOf(false)
         private set
 
     /** The list is a trip's, not the household's: its meals and its own hand-added items, with nothing taken off for what's at home. */
     val onTrip: Boolean get() = trip() != null
 
-    private val checkKey get() = "bw-checked:$from:$to${trip()?.let { ":$it" } ?: ""}"
-
     /** Every line, store and section included, in the list's order. */
     val lines: List<Triple<String, String, ListLine>>
         get() = list?.stores.orEmpty().flatMap { (store, sections) -> sections.flatMap { (section, ls) -> ls.map { Triple(store, section, it) } } }
 
-    suspend fun load() {
-        checked = checks.read(checkKey)
-        guard { list = api.shoppingList(from, to, trip()) }
+    /** Checked off and not put away yet. */
+    val toPutAway: List<ListLine> get() = lines.map { it.third }.filter { it.key in checked && it.purchase != null && it.key !in list?.putAway.orEmpty() }
+
+    /** Check-offs on their way to the server, and how many there have been. */
+    private var sending = 0
+    private var sent = 0
+
+    private suspend fun fetch() {
+        val before = sent
+        val l = api.shoppingList(from, to, trip())
+        list = l
+        // One made since the list was asked for may not be in it. The next look for changes brings it.
+        if (sending == 0 && sent == before) checked = l.checked.toSet()
     }
+
+    suspend fun load() { guard { fetch() } }
 
     suspend fun range(newFrom: String, newTo: String) {
         require(newFrom <= newTo) { "from is after to" }
         from = newFrom
         to = newTo
+        checked = emptySet()
         load()
     }
 
     suspend fun shiftWeeks(n: Int) = range(IsoDates.plusDays(from, 7 * n), IsoDates.plusDays(to, 7 * n))
 
-    fun toggle(key: String) {
-        checked = if (key in checked) checked - key else checked + key
-        checks.write(checkKey, checked)
-    }
+    /** Shows at once, and is taken back if the server can't be told. */
+    suspend fun toggle(key: String) = check(setOf(key), key !in checked)
 
-    fun clearChecks() {
-        checked = emptySet()
-        checks.write(checkKey, checked)
+    suspend fun clearChecks() { if (checked.isNotEmpty()) check(checked, false) }
+
+    private suspend fun check(keys: Set<String>, on: Boolean) {
+        val (f, t, where) = Triple(from, to, trip())
+        checked = if (on) checked + keys else checked - keys
+        sending++
+        sent++
+        val ok = try { guard { api.check(f, t, where, keys, on) } } finally { sending-- }
+        if (!ok && f == from && t == to) checked = if (on) checked - keys else checked + keys
     }
 
     private suspend fun guard(block: suspend () -> Unit): Boolean = try {
@@ -136,39 +136,58 @@ class ShoppingModel(private val api: BatchWiseApi, today: String, private val ch
         throw e
     }
 
-    private suspend fun act(done: String, block: suspend () -> Unit): Boolean {
+    /** [block] returns the server's answers, which Undo works from. */
+    private suspend fun act(done: String, onUndone: suspend () -> Unit = {}, block: suspend () -> List<JsonElement>): Boolean {
         busy = true
-        val ok = guard(block)
-        busy = false
+        var answers = emptyList<JsonElement>()
+        val ok = try { guard { answers = block() } } finally { busy = false }
         if (ok) {
-            note = done
-            guard { list = api.shoppingList(from, to, trip()) }
+            last.show(done, answers, onUndone)
+            guard { fetch() }
         }
         return ok
+    }
+
+    /** Takes back what the note says was done. */
+    suspend fun undo() {
+        busy = true
+        try { guard { last.undo() } } finally { busy = false }
+        if (error == null) guard { fetch() }
     }
 
     /** Something to buy that no recipe asks for ("paper towels"). */
     suspend fun addExtra(name: String, note: String?) = act("Added $name") {
         // On a trip the item goes on the trip's own list, which the household's never shows.
-        api.post("/api/lists/extras" + (trip()?.let { "?trip=${BatchWiseApi.enc(it)}" } ?: ""), buildJsonObject { put("id", ""); put("name", name.trim()); note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) } }.let { "[$it]" })
+        listOf(api.post("/api/lists/extras" + (trip()?.let { "?trip=${BatchWiseApi.enc(it)}" } ?: ""), buildJsonObject { put("id", ""); put("name", name.trim()); note?.trim()?.takeIf { it.isNotEmpty() }?.let { put("note", it) } }.let { "[$it]" }))
     }
 
-    suspend fun removeExtras(line: ListLine) = act("Removed ${line.name}") { line.extraIds.forEach { api.delete("/api/lists/extras/${BatchWiseApi.enc(it)}") } }
+    suspend fun removeExtras(line: ListLine) = act("Removed ${line.name}") { line.extraIds.map { api.delete("/api/lists/extras/${BatchWiseApi.enc(it)}") } }
 
     /** Buy [line] at another store, or ([storeId] "home") keep it as something always at home. Null is the default store. */
     suspend fun route(line: ListLine, storeId: String?, label: String) = act(if (storeId == "home") "${line.name}: have at home" else "${line.name}: buy at $label") {
-        api.tool("route_food", buildJsonObject { put("food_id", line.foodId!!); storeId?.let { put("store_id", it) } })
+        listOf(api.tool("route_food", buildJsonObject { put("food_id", line.foodId!!); storeId?.let { put("store_id", it) } }))
     }
 
-    /** The checked lines go into the kitchen in one change, then off the list's check-offs. */
+    /** The checked lines go into the kitchen in one change, in the amounts bought, and are marked so nobody puts them away again. */
     suspend fun putAwayChecked(): Boolean {
-        val chosen = lines.map { it.third }.filter { it.key in checked }
+        val chosen = toPutAway
         if (chosen.isEmpty()) return false
-        val ok = act("Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}") {
-            api.purchases(chosen.map { Purchase(it.name, foodId = it.foodId) })
+        val keys = chosen.map { it.key }.toSet()
+        val (f, t, where) = Triple(from, to, trip())
+        return act(
+            "Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}",
+            // Still in the bags, then.
+            onUndone = { api.check(f, t, where, keys, on = false, putAway = true) },
+        ) {
+            // Marked first: if the kitchen then can't be told, the marks come off again and nothing was put away twice.
+            api.check(f, t, where, keys, on = true, putAway = true)
+            try {
+                listOf(api.purchases(chosen.mapNotNull { it.purchase }))
+            } catch (e: ApiException) {
+                if (e.status != 401) try { api.check(f, t, where, keys, on = false, putAway = true) } catch (_: ApiException) { }
+                throw e
+            }
         }
-        if (ok) clearChecks()
-        return ok
     }
 
     /** The list as plain text, to paste into a message. */

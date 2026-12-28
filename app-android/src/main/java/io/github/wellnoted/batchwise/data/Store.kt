@@ -17,6 +17,7 @@ import io.github.wellnoted.batchwise.core.matching.Candidate
 import io.github.wellnoted.batchwise.core.matching.IngredientMatcher
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.core.state.EatenMark
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Snapshot
@@ -81,7 +82,7 @@ object DrinkCounts {
  * inverse in `change_log` (the undo history and future sync outbox). Engine
  * models are stored as JSON via [AppJson].
  *
- * Device bookkeeping (list checkoffs, cart pushes, photo paths, the matching
+ * Device bookkeeping (cart pushes, photo paths, the matching
  * review queue) is written directly and isn't logged.
  *
  * [changes] ticks after every write so screens can reload. What screens and
@@ -92,6 +93,9 @@ object DrinkCounts {
 class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) {
     val db = AppDatabase(driver)
     private val q: AppQueries = db.appQueries
+
+    /** Held by whoever is syncing this household. */
+    internal val syncing = Any()
 
     private val _changes = MutableStateFlow(0L)
     val changes: StateFlow<Long> = _changes.asStateFlow()
@@ -157,6 +161,12 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         return result
     }
 
+    /** Runs [block], which only reads, with everything it reads from the same moment. */
+    fun <T> atOneMoment(block: () -> T): T = db.transactionWithResult { block() }
+
+    /** Runs [block] as one transaction: all of its writes, or none if it throws. */
+    fun <T> atomically(block: () -> T): T = write(block)
+
     /** Called after each logged commit, e.g. to schedule a sync. */
     @Volatile var onCommit: (() -> Unit)? = null
 
@@ -219,6 +229,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val imageIds = linkedSetOf<String>()
         val inventoryImageKeys = linkedSetOf<String>()
         val itemCategoryKeys = linkedSetOf<String>()
+        val checkedLists = linkedSetOf<String>()
         for (c in changes) when (c) {
             is Change.UpsertRecipe -> recipeIds += c.recipe.id
             is Change.SetRecipePairings -> recipeIds += c.recipeId
@@ -246,6 +257,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             is Change.SetAttendeeAmounts -> planIds += c.entryId
             is Change.UpsertExtraItem -> extraIds += c.item.id
             is Change.DeleteExtraItem -> extraIds += c.id
+            is Change.SetListCheck -> checkedLists += c.list
             is Change.SetEaten -> eatenKeys += c.entryId to c.personId
             is Change.UpsertPlannedDrink -> drinkIds += c.drink.id
             is Change.DeletePlannedDrink -> { drinkIds += c.id; drinkCountsOf += c.id }
@@ -261,8 +273,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                     if (r.ingredients.any { it.foodId == null && IngredientMatcher.normalizeName(it.name) == key }) recipes[r.id] = r
                 }
             }
-            is Change.AddSubstitutionFeedback, is Change.RemoveSubstitutionFeedback ->
-                throw UnsupportedOperationException("substitution feedback isn't stored on the device yet")
+            // Ratings of substitutions aren't kept on the phone: the planner that uses them is on the server. They still
+            // arrive with a sync, and one that threw here would stop every sync after it.
+            is Change.AddSubstitutionFeedback, is Change.RemoveSubstitutionFeedback -> Unit
             is Change.SetMatchMemory, is Change.UpsertPerson, is Change.DeletePerson, is Change.SetSchedule,
             is Change.UpsertProduct, is Change.DeleteProduct, is Change.RouteFood,
             is Change.UpsertStore, is Change.DeleteStore, is Change.SetDefaultStore, is Change.SetDislikes, is Change.SetTimeZone, is Change.SetAutoApprove, is Change.SetHomemadeBeans, is Change.SetAppliance, is Change.SetInstantPotBeans,
@@ -296,6 +309,7 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
                         drinkCountKeys.mapNotNull { (drink, person) -> q.drinkCount(drink, person).executeAsOneOrNull()?.let { DrinkCount(it.drink_id, it.person_id, it.count) } }
                     ).distinctBy { it.key },
                 water = waterKeys.mapNotNull { (person, date) -> q.waterDay(person, date).executeAsOneOrNull()?.let { WaterDay(it.person_id, it.date, decodeAdds(it.adds)) } },
+                listChecks = checkedLists.associateWith(::checkedItems).filterValues { it.isNotEmpty() },
             ),
         )
     }
@@ -323,6 +337,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         }
         diff(before.data.water, after.data.water, { it.key }, { q.setWaterDay(it.personId, it.date, AppJson.encodeToString(ADDS, it.addsMl)) }) { key ->
             before.data.water.firstOrNull { it.key == key }?.let { q.clearWaterDay(it.personId, it.date) }
+        }
+        if (after.data.listChecks != before.data.listChecks) Change.SetListCheck.between(before.data.listChecks, after.data.listChecks).forEach { c ->
+            c.items.forEach { q.setCheck(c.list, it, if (c.checked) 1L else 0L) }
         }
         if (after.data.household != before.data.household) {
             q.setHousehold(AppJson.encodeToString(Household.serializer(), after.data.household))
@@ -361,8 +378,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     /**
      * Undoes a logged batch by committing its inverse as a new batch. Refuses
-     * when a later batch touched the same records, as the server does, since
-     * undoing would silently clobber that later work.
+     * when a later batch touched the same records, as the server does, or a
+     * change from elsewhere did, since undoing would silently clobber that
+     * later work.
      */
     fun undo(localId: Long): Long? {
         val entry = q.changeEntry(localId).executeAsOneOrNull() ?: throw UndoRefused("No such change")
@@ -373,6 +391,9 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         // A later change and its own undo cancel out, so neither blocks.
         val later = touching.filter { l -> l.local_id !in undone && touching.none { it.local_id == l.undo_of } }
         if (later.isNotEmpty()) throw UndoRefused("Later changes touched the same things: " + later.joinToString("; ") { it.summary } + ". Undo those first.")
+        if (q.remoteTouches(localId).executeAsList().any { it == EVERYTHING || it in keys }) {
+            throw UndoRefused("The same thing was changed on another phone or on the server since, and undoing this would overwrite that")
+        }
         val inverse = AppJson.decodeFromString(CHANGES, entry.inverse_json)
         return commit("Undo: ${entry.summary}", inverse, undoOf = localId)
     }
@@ -382,6 +403,13 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         val undone = q.undoneIds().executeAsList().filterNotNull().toSet()
         return recentChanges(50).firstOrNull { !it.pushed && it.undoOf == null && it.localId !in undone }
     }
+
+    /**
+     * [latestUndoable] among changes to what's planned: meals, planned drinks and portions. Later changes to the
+     * kitchen or the household don't come first, so undoing from the plan leaves those alone.
+     */
+    fun latestPlanChange(): LoggedBatch? =
+        q.latestPlanChange().executeAsOneOrNull()?.let { LoggedBatch(it.local_id, it.at, it.summary, it.pushed != 0L, it.undo_of) }
 
     fun recentChanges(limit: Long): List<LoggedBatch> =
         q.recentChanges(limit).executeAsList().map { LoggedBatch(it.local_id, it.at, it.summary, it.pushed != 0L, it.undo_of) }
@@ -395,51 +423,147 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
      * Applies changes that came from the server (another device, an agent, an
      * approved proposal or a server-side undo). Same path as [commit], but not
      * logged: they aren't this device's edits, so they're neither undone nor pushed.
+     *
+     * [seq] is how far into the server's feed this is. This device's own edits to the same records that come
+     * after it have just been written over. So they are noted, to be applied again when their events come by
+     * ([applyOwn]), and ones still waiting to be pushed are made again at once, so nobody sees them vanish.
+     * Returns the keys of the records it touched.
      */
-    fun applyRemote(changes: List<Change>): Set<String> {
+    fun applyRemote(changes: List<Change>, seq: Long = Long.MAX_VALUE): Set<String> {
         if (changes.isEmpty()) return emptySet()
-        return write {
-            val before = narrowSnapshot(changes)
-            var s = before
-            val keys = linkedSetOf<String>()
-            for (c in changes) {
-                keys += c.keys(s)
-                s = c.apply(s)
-            }
-            persist(before, s)
-            keys
+        return write { overwrite(changes, seq).onEach(q::touchedRemotely) }
+    }
+
+    private fun overwrite(changes: List<Change>, seq: Long): Set<String> {
+        val keys = applyUnlogged(changes)
+        val hit = q.batchesToCome(seq).executeAsList().filter { b -> AppJson.decodeFromString(KEYS, b.keys).any(keys::contains) }
+        if (hit.isEmpty()) return keys
+        setOverwritten(overwritten() + hit.map { it.local_id })
+        for (b in hit) if (b.pushed == 0L) makeAgain(AppJson.decodeFromString(CHANGES, b.changes_json), keys)
+        return keys
+    }
+
+    /** Makes this device's own edits again after something was written over them, or only those that touch [onlyIfTouching]. */
+    private fun makeAgain(changes: List<Change>, onlyIfTouching: Set<String>? = null) {
+        for (c in changes) {
+            // What it changed may be gone by now. The server will say when the edit gets there.
+            try { applyUnlogged(listOf(c), onlyIfTouching) } catch (_: IllegalArgumentException) {}
         }
     }
 
+    /** After [replaceWith]: puts everything still waiting to be pushed on top. */
+    fun makeWaitingAgain() = write { q.unpushed(Long.MAX_VALUE).executeAsList().forEach { makeAgain(AppJson.decodeFromString(CHANGES, it.changes_json)) } }
+
+    /** Applies [changes] and returns the keys they touched, or does nothing if they touch none of [onlyIfTouching]. */
+    private fun applyUnlogged(changes: List<Change>, onlyIfTouching: Set<String>? = null): Set<String> {
+        val before = narrowSnapshot(changes)
+        var s = before
+        val keys = linkedSetOf<String>()
+        for (c in changes) {
+            keys += c.keys(s)
+            s = c.apply(s)
+        }
+        if (onlyIfTouching != null && keys.none(onlyIfTouching::contains)) return emptySet()
+        persist(before, s)
+        return keys
+    }
+
+    /**
+     * Event [seq] in the server's feed came from this device. The data already has it, so it's skipped, unless
+     * something else was written over it since ([applyRemote]), the server made something else of it than what
+     * was sent, or this device no longer knows it. A remembered match always counts: it fills in every recipe
+     * there is, and this phone may only just have got some.
+     * Returns whether it was applied.
+     */
+    fun applyOwn(changes: List<Change>, seq: Long): Boolean = write {
+        val batches = q.batchesForServerSeq(seq).executeAsList()
+        val ids = batches.map { it.local_id }.toSet()
+        if (ids.isNotEmpty() && ids.none(overwritten()::contains) && changes.none { it is Change.RememberMatch } &&
+            batches.flatMap { AppJson.decodeFromString(CHANGES, it.changes_json) } == changes
+        ) return@write false
+        overwrite(changes, seq)
+        setOverwritten(overwritten() - ids)
+        true
+    }
+
+    /** Local ids of this device's edits that a change from the server was written over. */
+    private fun overwritten(): Set<Long> = meta(META_OVERWRITTEN)?.let { AppJson.decodeFromString(IDS, it) }?.toSet().orEmpty()
+
+    private fun setOverwritten(ids: Set<Long>) {
+        if (ids.isEmpty()) q.deleteMeta(META_OVERWRITTEN) else q.setMeta(META_OVERWRITTEN, AppJson.encodeToString(IDS, ids.toList()))
+    }
+
     /** One logged batch waiting to be pushed. */
-    data class OutboxBatch(val localId: Long, val at: String, val summary: String, val changes: List<Change>)
+    data class OutboxBatch(val localId: Long, val at: String, val summary: String, val changes: List<Change>, val keys: Set<String> = emptySet(), val batchId: String? = null)
 
     fun outbox(limit: Long): List<OutboxBatch> =
-        q.unpushed(limit).executeAsList().map { OutboxBatch(it.local_id, it.at, it.summary, AppJson.decodeFromString(CHANGES, it.changes_json)) }
+        q.unpushed(limit).executeAsList().map { OutboxBatch(it.local_id, it.at, it.summary, AppJson.decodeFromString(CHANGES, it.changes_json), AppJson.decodeFromString(KEYS, it.keys).toSet(), it.batch_id) }
 
     fun outboxSize(): Long = q.unpushedCount().executeAsOne()
 
-    /** Marks batches as pushed. [serverSeq] is null for a batch the server skipped in a conflict. */
-    fun markPushed(results: List<Pair<Long, Long?>>) = write { results.forEach { (localId, seq) -> q.markPushed(seq, localId) } }
+    /**
+     * Marks batches as pushed. The event number is null for a batch the server skipped in a conflict. [restore]
+     * then takes those back here, with the server's records as they were after event [seen], the last one pulled.
+     */
+    fun markPushed(results: List<Pair<Long, Long?>>, restore: List<Change> = emptyList(), seen: Long = Long.MAX_VALUE) = write {
+        results.forEach { (localId, seq) -> q.markPushed(seq, localId) }
+        applyRemote(restore, seen)
+        val skipped = results.mapNotNull { (localId, seq) -> localId.takeIf { seq == null } }
+        if (skipped.isNotEmpty()) {
+            // The records may still hold what the skipped ones did to this phone's other edits. Those edits' own events set them right.
+            val keys = skipped.flatMapTo(hashSetOf()) { id -> AppJson.decodeFromString(KEYS, q.changeEntry(id).executeAsOne().keys) }
+            val others = q.batchesToCome(seen).executeAsList().filter { b -> AppJson.decodeFromString(KEYS, b.keys).any(keys::contains) }
+            setOverwritten(overwritten() + others.map { it.local_id } - skipped.toSet())
+        }
+    }
+    /** A batch the server took: the id it was sent with (null when that was before batches had one) and the event it became. */
+    data class SentBatch(val localId: Long, val batchId: String?, val serverSeq: Long)
 
-    /** The record keys of this device's batch that became server event [seq], or null if it isn't ours. */
-    fun keysForServerSeq(seq: Long): Set<String>? =
-        q.keysForServerSeq(seq).executeAsList().takeIf { it.isNotEmpty() }?.flatMap { AppJson.decodeFromString(KEYS, it) }?.toSet()
+    fun sentBatches(): List<SentBatch> = q.sentBatches().executeAsList().map { SentBatch(it.local_id, it.batch_id, it.server_seq!!) }
+
+    /** Puts sent batches back in the outbox, for a server that no longer has them. */
+    fun sendAgain(localIds: List<Long>) = write { localIds.forEach(q::sendAgain) }
+
+    /** Forgets which server events this device's batches became, once those numbers mean something else. */
+    fun forgetServerSeqs() = write { q.forgetServerSeqs(); setOverwritten(emptySet()) }
 
     /** True when there's nothing here yet, so a first sync can simply take the server's state. */
     fun isEmpty(): Boolean = recipeCount() == 0L && q.changeLogCount().executeAsOne() == 0L && household() == null
 
-    /** Replaces all household data with a server snapshot (first sync on an empty device). */
+    /** Everything this phone knows of the household, as one snapshot. */
+    fun wholeSnapshot() = Snapshot(
+        library = BatchWiseDocument(foods = userFoods(), recipes = buildList { forEachRecipe(::add) }),
+        data = HouseholdData(
+            household = household() ?: Household(),
+            plan = planEntries(FIRST_DAY, LAST_DAY),
+            inventory = inventory(),
+            ingredientMatches = confirmedMatches(),
+            extras = extras(),
+            eaten = q.allEaten().executeAsList().map { EatenMark(it.entry_id, it.person_id, it.date) },
+            recipeImages = photoPointers(),
+            inventoryImages = inventoryPhotoPointers(),
+            itemCategories = itemCategories(),
+            drinks = plannedDrinks(FIRST_DAY, LAST_DAY),
+            drinkCounts = drinkCounts(FIRST_DAY, LAST_DAY),
+            water = water(FIRST_DAY, LAST_DAY),
+            listChecks = listChecks(),
+        ),
+    )
+
+    /** Replaces all household data with a server snapshot (first sync on an empty device, or after the server was restored). */
     fun replaceWith(snapshot: Snapshot) = write {
-        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater()
+        q.wipeRecipes(); q.wipeFoods(); q.wipePlan(); q.wipeInventory(); q.wipeExtras(); q.wipeMatches(); q.wipeEaten(); q.wipeDrinks(); q.wipeDrinkCounts(); q.wipeWater(); q.wipeChecks()
         q.deleteMetaLike("$PHOTO_SERVER%")
         q.deleteMetaLike("$INVENTORY_PHOTO_SERVER%")
         q.deleteMetaLike("$ITEM_CATEGORY%")
         synchronized(recipeCache) { recipeCache.clear() }
         listOf(index, userFoodMap, matches).forEach(::drop)
         persist(Snapshot(), snapshot)
-        // Every Eaten mark now came from the server, so there's nothing local left to share back.
+        // Every Eaten mark and check-off now came from the server, so there's nothing local left to share back.
         q.setMeta(META_EATEN_SHARED, "1")
+        q.setMeta(META_CHECKS_SHARED, "1")
+        q.touchedRemotely(EVERYTHING)
+        setOverwritten(emptySet())
     }
 
     // ---- Recipes ----
@@ -651,6 +775,16 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun drinkCounts(from: IsoDate, to: IsoDate): List<DrinkCount> =
         q.drinkCountsBetween(from, to).executeAsList().map { DrinkCount(it.drink_id, it.person_id, it.count) }
 
+    /** Takes someone out of the household and off what's planned from [today] on, as one change ([PeopleChanges.remove]). */
+    fun removePerson(personId: String, today: IsoDate): Long? = atomically {
+        val h = household() ?: throw IllegalArgumentException("there's no household yet")
+        val name = h.person(personId)?.name ?: personId
+        commit("Remove $name", PeopleChanges.remove(
+            h, personId, today, planEntries(today, LAST_DAY), plannedDrinks(today, LAST_DAY), eaten(today, LAST_DAY),
+            drinkCounts(today, LAST_DAY).filter { it.count > 0 }.map { it.drinkId to it.personId }.toSet(),
+        ))
+    }
+
     /**
      * Records how many of a planned drink [personId] had, as a logged change that syncs and can be undone.
      * None takes them off the drink, and the drink off the plan when nobody's left who had any.
@@ -676,11 +810,23 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
 
     fun inventory(): List<InventoryItem> = q.allInventoryJson().executeAsList().map { AppJson.decodeFromString(InventoryItem.serializer(), it) }
 
-    // ---- Shopping (device bookkeeping) ----
+    // ---- Shopping ----
 
+    /** What's checked off a list, by anyone in the household. */
     fun checkedItems(listKey: String): Set<String> = q.checksFor(listKey).executeAsList().toSet()
 
-    fun setChecked(listKey: String, itemKey: String, checked: Boolean) = write { q.setCheck(listKey, itemKey, if (checked) 1L else 0L) }
+    private fun listChecks(): Map<String, Set<String>> = q.allChecks().executeAsList().groupBy({ it.list_key }, { it.item_key }).mapValues { it.value.toSet() }
+
+    /** Checks items off a list, or unchecks them, for the whole household. Returns null when they already were. */
+    fun setChecked(listKey: String, itemKeys: Collection<String>, checked: Boolean): Long? {
+        val had = checkedItems(listKey)
+        val changed = itemKeys.distinct().filter { (it in had) != checked }
+        return if (changed.isEmpty()) null else commit(Change.SetListCheck.SUMMARY, listOf(Change.SetListCheck(listKey, changed, checked)))
+    }
+
+    fun setChecked(listKey: String, itemKey: String, checked: Boolean): Long? = setChecked(listKey, listOf(itemKey), checked)
+
+    // Cart pushes are this device's own.
 
     fun cartPush(providerId: String, listKey: String): CartPush? =
         q.cartPush(providerId, listKey).executeAsOneOrNull()?.let { AppJson.decodeFromString(CartPush.serializer(), it) }
@@ -740,7 +886,8 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
             library = BatchWiseDocument(recipes = listOfNotNull(recipe)),
             data = HouseholdData(
                 household = household() ?: Household(),
-                plan = listOf(current),
+                // The meals beside it share the occasion's target with it.
+                plan = listOf(current) + planEntries(current.date, current.date).filter { it.id != current.id && it.occasionId == current.occasionId },
                 inventory = inventory(),
                 eaten = listOfNotNull(q.eatenMark(current.id, personId).executeAsOneOrNull()?.let { EatenMark(it.entry_id, it.person_id, it.date) }),
                 ingredientMatches = confirmedMatches(),
@@ -771,6 +918,18 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
         return commit("Share Eaten marks from this phone", marks.map { Change.SetEaten(it.entry_id, it.person_id, it.date, true) })
     }
 
+    /**
+     * Check-offs from before they synced lived only on this phone. Logs the ones on lists that haven't ended,
+     * once, so the next sync shares them. Returns the log id, or null when there was nothing to share.
+     */
+    fun shareLocalChecks(today: IsoDate = java.time.LocalDate.now().toString()): Long? {
+        if (meta(META_CHECKS_SHARED) != null) return null
+        // A list's key ends in its last day, and in its trip for a trip's list.
+        val current = listChecks().filterKeys { it.substringAfterLast("..").take(10) >= today }
+        setMeta(META_CHECKS_SHARED, "1")
+        return commit(Change.SetListCheck.SUMMARY, current.map { (list, items) -> Change.SetListCheck(list, items.toList()) })
+    }
+
     // ---- Meta ----
 
     fun meta(key: String): String? = q.meta(key).executeAsOneOrNull()
@@ -778,10 +937,17 @@ class Store(driver: SqlDriver, private val clock: () -> Instant = Instant::now) 
     fun setMeta(key: String, value: String) = write { q.setMeta(key, value) }
 
     companion object {
+        /** In remote_touch: every record, after a snapshot replaced them all. */
+        private const val EVERYTHING = "*"
+        private const val FIRST_DAY = "0000-01-01"
+        private const val LAST_DAY = "9999-12-31"
         private val CHANGES = ListSerializer(Change.serializer())
         private val KEYS = ListSerializer(String.serializer())
+        private val IDS = ListSerializer(Long.serializer())
         private val ADDS = ListSerializer(Double.serializer())
         private const val META_EATEN_SHARED = "eaten_shared"
+        private const val META_OVERWRITTEN = "sync_overwritten"
+        private const val META_CHECKS_SHARED = "checks_shared"
         private const val META_AVATARS_SHARED = "avatars_shared"
 
         /** Meta key prefixes for server photos: the pointer from the server, and what this phone downloaded. */

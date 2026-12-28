@@ -139,7 +139,7 @@ class ChangeJsonTest {
             "move_inventory", "remember_match", "remove_substitution_feedback", "remove_water", "route_food", "set_appliance",
             "set_attendee_amounts", "set_auto_approve", "set_cooked", "set_default_store", "set_dislikes", "set_drink_count",
             "set_eaten", "set_homemade_beans", "set_instant_pot_beans", "set_inventory_expiry", "set_inventory_image",
-            "set_inventory_level", "set_item_category", "set_match_memory", "set_recipe_image", "set_recipe_pairings",
+            "set_inventory_level", "set_item_category", "set_list_check", "set_match_memory", "set_recipe_image", "set_recipe_pairings",
             "set_recipe_prep", "set_schedule", "set_storage_areas", "set_store_categories", "set_time_zone", "set_water",
             "start_process", "substitution_feedback", "upsert_extra_item", "upsert_food", "upsert_inventory_item", "upsert_person",
             "upsert_plan_entry", "upsert_planned_drink", "upsert_product", "upsert_recipe", "upsert_storage_area", "upsert_store",

@@ -104,7 +104,16 @@ CREATE TABLE change_log (
     -- Set when this batch undid another one.
     undo_of INTEGER,
     -- The server's event number once pushed and applied there.
-    server_seq INTEGER
+    server_seq INTEGER,
+    -- Made up once per batch and sent with it, so the server can tell a batch sent twice. Null on batches sent before this existed.
+    batch_id TEXT
+);
+
+-- Records changed from elsewhere (sync), with the newest change_log row at the time: undoing that row or an older one
+-- would overwrite that change. The key '*' stands for every record.
+CREATE TABLE remote_touch (
+    key TEXT NOT NULL PRIMARY KEY,
+    after_id INTEGER NOT NULL
 );
 
 -- Personal touches core has no Change for yet (TODO(core)), so they stay on this device.
@@ -285,6 +294,12 @@ INSERT OR REPLACE INTO list_check(list_key, item_key, checked) VALUES (?, ?, ?);
 checksFor:
 SELECT item_key FROM list_check WHERE list_key = ? AND checked = 1;
 
+allChecks:
+SELECT list_key, item_key FROM list_check WHERE checked = 1;
+
+wipeChecks:
+DELETE FROM list_check;
+
 cartPush:
 SELECT json FROM cart_push WHERE provider_id = ? AND list_key = ?;
 
@@ -331,7 +346,7 @@ planEntryJson:
 SELECT json FROM plan_entry WHERE id = ?;
 
 appendChange:
-INSERT INTO change_log(at, summary, changes_json, inverse_json, keys, pushed, undo_of) VALUES (?, ?, ?, ?, ?, 0, ?);
+INSERT INTO change_log(at, summary, changes_json, inverse_json, keys, pushed, undo_of, batch_id) VALUES (?, ?, ?, ?, ?, 0, ?, lower(hex(randomblob(16))));
 
 lastChangeId:
 SELECT last_insert_rowid();
@@ -345,11 +360,19 @@ SELECT local_id, summary, keys, undo_of FROM change_log WHERE local_id > ? ORDER
 undoneIds:
 SELECT undo_of FROM change_log WHERE undo_of IS NOT NULL;
 
+-- Check-offs on a shopping list are left out: a trip to the store makes dozens, and unchecking is their undo.
 recentChanges:
-SELECT local_id, at, summary, pushed, undo_of FROM change_log ORDER BY local_id DESC LIMIT ?;
+SELECT local_id, at, summary, pushed, undo_of FROM change_log WHERE keys NOT LIKE '["check:%' ORDER BY local_id DESC LIMIT ?;
+
+latestPlanChange:
+SELECT local_id, at, summary, pushed, undo_of FROM change_log
+WHERE pushed = 0 AND undo_of IS NULL
+  AND (keys LIKE '%"plan:%' OR keys LIKE '%"drink:%' OR keys LIKE '%"portion:%')
+  AND local_id NOT IN (SELECT undo_of FROM change_log WHERE undo_of IS NOT NULL)
+ORDER BY local_id DESC LIMIT 1;
 
 unpushed:
-SELECT local_id, at, summary, changes_json FROM change_log WHERE pushed = 0 ORDER BY local_id LIMIT ?;
+SELECT local_id, at, summary, changes_json, keys, batch_id FROM change_log WHERE pushed = 0 ORDER BY local_id LIMIT ?;
 
 unpushedCount:
 SELECT count(*) FROM change_log WHERE pushed = 0;
@@ -357,8 +380,27 @@ SELECT count(*) FROM change_log WHERE pushed = 0;
 markPushed:
 UPDATE change_log SET pushed = 1, server_seq = ? WHERE local_id = ?;
 
-keysForServerSeq:
-SELECT keys FROM change_log WHERE server_seq = ?;
+batchesForServerSeq:
+SELECT local_id, changes_json FROM change_log WHERE server_seq = ? ORDER BY local_id;
+
+-- This device's batches whose event it hasn't come to yet: not pushed, or further on in the feed.
+batchesToCome:
+SELECT local_id, pushed, keys, changes_json FROM change_log WHERE pushed = 0 OR server_seq > ? ORDER BY local_id;
+
+sentBatches:
+SELECT local_id, batch_id, server_seq FROM change_log WHERE pushed = 1 AND server_seq IS NOT NULL ORDER BY local_id;
+
+sendAgain:
+UPDATE change_log SET pushed = 0, server_seq = NULL WHERE local_id = ?;
+
+forgetServerSeqs:
+UPDATE change_log SET server_seq = NULL;
+
+touchedRemotely:
+INSERT OR REPLACE INTO remote_touch(key, after_id) SELECT ?, coalesce(max(local_id), 0) FROM change_log;
+
+remoteTouches:
+SELECT key FROM remote_touch WHERE after_id >= ?;
 
 changeLogCount:
 SELECT count(*) FROM change_log;

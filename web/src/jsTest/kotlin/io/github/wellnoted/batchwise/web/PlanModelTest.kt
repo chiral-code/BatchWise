@@ -37,8 +37,9 @@ class PlanModelTest {
         assertEquals("2026-10-26", Week.monday("2026-11-01"))
         assertEquals("2026-11-02", Week.monday("2026-11-02"))
         assertEquals(7, Week.days("2026-10-26").size)
-        assertEquals("Sun 1 Nov", Week.label("2026-11-01"))
-        assertEquals("Thu 1 Jan", Week.label("1970-01-01"))
+        assertEquals("Sun, Nov 1", Week.label("2026-11-01"))
+        assertEquals("Thu, Jan 1", Week.label("1970-01-01"))
+        assertEquals("Sun Nov 1, Mon Nov 2", Week.list(listOf("2026-11-01", "2026-11-02")))
     }
 
     @Test
@@ -65,6 +66,26 @@ class PlanModelTest {
         assertEquals("Chicken Rice Bowl", model.selectedDay!!.meals.single().title)
         assertNull(model.error)
         assertFalse(model.busy)
+    }
+
+    @Test
+    fun aRemovedMealCanBePutBack() = runTest {
+        val server = Server().apply {
+            answers["POST /api/tools/remove_meal"] = HttpResult(200, """{"result":{"status":"applied","changes":[],"auditId":"ev7"}}""")
+            answers["POST /api/tools/mark_eaten"] = HttpResult(200, """{"result":{"status":"applied","changes":[],"auditId":"ev8"}}""")
+            answers["POST /api/audit/ev7/undo"] = HttpResult(200, """{"status":"applied","changes":[],"auditId":"ev9"}""")
+            answers["GET /api/days"] = HttpResult(200, week())
+        }
+        val model = PlanModel(BatchWiseApi(server), "2026-11-01")
+        assertTrue(model.remove("e1", "Chicken Rice Bowl"))
+        assertEquals("Removed Chicken Rice Bowl", model.last.note)
+        assertTrue(model.undo())
+        assertEquals(listOf("/api/tools/remove_meal", "/api/audit/ev7/undo"), server.calls.filter { it.method == "POST" }.map { it.path })
+
+        // Ticking a meal eaten has its own way back, and mustn't leave an older Undo standing.
+        model.remove("e1", "Chicken Rice Bowl")
+        model.eaten("e2", "thomas", true)
+        assertFalse(model.last.canUndo)
     }
 
     @Test
@@ -105,6 +126,7 @@ class PlanModelTest {
     fun onlyPlanChangesReloadThePlan() {
         val model = PlanModel(BatchWiseApi(Server()), "2026-11-01")
         assertTrue(model.touchedBy(listOf("plan:2026-11-01:dinner:thomas"), truncated = false))
+        assertTrue(model.touchedBy(listOf("portion:2026-11-01:dinner:thomas:thomas"), truncated = false))
         assertTrue(model.touchedBy(emptyList(), truncated = true))
         assertFalse(model.touchedBy(listOf("match:onion"), truncated = false))
     }

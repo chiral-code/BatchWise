@@ -13,8 +13,8 @@ enum class NumberFormat(val code: String?) {
     /** 1,234.5 */
     ONE_DECIMAL("#,##0.0"),
 
-    /** "Mon 2 Nov". */
-    DAY("ddd d mmm"),
+    /** "Mon, Nov 2". */
+    DAY("ddd, mmm d"),
 }
 
 /** A cell's look. Equal styles share one entry in the file's style table. */

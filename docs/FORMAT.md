@@ -67,7 +67,9 @@ personal data and move through sync, not shared files.
       "foodId": "usda:172420",   // null until matched to a food
       "quantity": 2,             // null means unmeasured ("to taste")
       "unit": "CUP",
-      "prep": "rinsed",
+      "prep": "rinsed",          // preparation only ("thinly sliced"), never an amount: an amount here is for the whole recipe and doesn't scale
+      "measure": { "count": 2, "unit": "large onion" },  // optional: the amount as people count it, for the whole recipe; scales with the portion and shows beside the weight
+      "eatenFraction": 0.5,      // optional, default 1: the part that ends up on the plate (0 for a soak or marinade poured off); the rest is still bought and measured, but isn't in the plate weight or the nutrients
       "role": "CARB",            // PROTEIN | CARB | FAT | VEG | FLAVOR | FIXED
       "bounds": null,            // optional { "min": 0.5, "max": 2 }, relative to the dish's scale
       "optional": false,
@@ -127,6 +129,8 @@ personal data and move through sync, not shared files.
 | Common allergens | `GLUTEN`, `WHEAT`, `TREE_NUT`, `PEANUT`, `SOY`, `SESAME` |
 | Other | `ALCOHOL` |
 
+Only `FISH`, `SHELLFISH`, `DAIRY`, `EGG`, `GLUTEN`, `WHEAT`, `TREE_NUT`, `PEANUT`, `SOY` and `SESAME` are allergens. `RED_MEAT`, `PORK`, `POULTRY`, `OTHER_ANIMAL`, `HONEY` and `ALCOHOL` are diet tags (what vegetarian, pescatarian, halal or no-alcohol diets avoid): apps and tools show them apart from allergens, and traits inferred from a name are marked as inferred until a person checks them.
+
 ## Macro profile
 
 ```jsonc
@@ -143,6 +147,22 @@ personal data and move through sync, not shared files.
 { "id": "16_8", "name": "16:8", "kcalMultiplier": 1.0,
   "occasions": [ { "id": "lunch", "label": "First meal", "kcalShare": 45 }, … ] }
 ```
+
+## Backup files
+
+A backup is a zip that holds a whole household. Phones and servers write the same file and read each other's.
+
+| Entry | What it is |
+| --- | --- |
+| `backup.json` | What the file says about itself: `format` (`"batchwise-backup"`), `version` (1), `createdAt`, `source` (`server` or `phone`), `reason` (`download`, `daily` or `before-restore`), and how many recipes, foods, people, meals, kitchen items and photos there are. `photos` is how many the household names and `photosInFile` how many are here. |
+| `library.json` | The recipes and foods, as the document this page describes |
+| `household.json` | Everything else: people, plan, what was eaten, drinks, water, kitchen, shopping list and what's checked off it, stores, products and settings, and which photo (by SHA-256) belongs to which recipe or kitchen item |
+| `phone.json` | Only from a phone: its favorite recipes, which recipes are another size of one that's shown, and `myList`, the person's own shopping list (`[{id, name, checked}]`). Without `myList`, restoring leaves the phone's list as it is |
+| `images/<sha256>` | Each photo once, named by the SHA-256 of its bytes. Optional. |
+
+A reader refuses a `version` newer than it knows, ignores entries and fields it doesn't know, and reads entries only by
+these names. A photo whose bytes don't match its name isn't used. Restoring replaces what is there with what is in the
+file; see [SERVER.md](SERVER.md#backups).
 
 ## Substitution and feedback
 

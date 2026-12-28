@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +18,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -30,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.wellnoted.batchwise.AppContainer
@@ -38,6 +46,8 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
+import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -100,9 +110,9 @@ fun MacroBar(label: String, value: Double, target: Double, unit: String, color: 
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, style = MaterialTheme.typography.labelLarge)
-            val diff = value - target
+            val over = value.roundToInt() - target.roundToInt()
             Text(
-                "${value.roundToInt()} / ${target.roundToInt()} $unit" + if (target > 0) "  (${if (diff >= 0) "+" else ""}${diff.roundToInt()})" else "",
+                "${value.roundToInt()} / ${target.roundToInt()} $unit" + if (target > 0 && over > 0) " · $over over" else "",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -145,16 +155,83 @@ fun Gap(w: Int = 8) = androidx.compose.foundation.layout.Spacer(Modifier.width(w
 
 object Dates {
     val ISO: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
-    private val DAY = DateTimeFormatter.ofPattern("EEE d MMM")
-    private val SHORT = DateTimeFormatter.ofPattern("d MMM")
+    private val DAY = DateTimeFormatter.ofPattern("EEE, MMM d")
+    private val LONG = DateTimeFormatter.ofPattern("EEEE, MMM d")
+    private val LISTED = DateTimeFormatter.ofPattern("EEE MMM d")
+    private val SHORT = DateTimeFormatter.ofPattern("MMM d")
+    private val AT = DateTimeFormatter.ofPattern("EEE, MMM d, HH:mm")
+    private val ISO_IN_TEXT = Regex("""\b\d{4}-\d{2}-\d{2}\b""")
 
     fun today(): LocalDate = LocalDate.now()
     fun monday(d: LocalDate): LocalDate = d.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+    /** "Sun, Dec 27". */
     fun day(d: LocalDate): String = DAY.format(d)
+
+    /** "Sunday, Dec 27". */
+    fun long(d: LocalDate): String = LONG.format(d)
+
+    /** "Dec 27". */
     fun short(d: LocalDate): String = SHORT.format(d)
+
+    /** "Sun Dec 27, Mon Dec 28": without a comma inside each day, so the ones between days are clear. */
+    fun list(days: List<LocalDate>): String = days.joinToString { LISTED.format(it) }
+
+    /** "Sun, Dec 27, 14:05" on this phone's clock. */
+    fun at(t: java.time.Instant): String = AT.format(t.atZone(java.time.ZoneId.systemDefault()))
+
+    /** [text] with its yyyy-MM-dd dates as [day] says them, for summaries written into the history. */
+    fun readable(text: String): String = ISO_IN_TEXT.replace(text) { m -> runCatching { day(parse(m.value)) }.getOrDefault(m.value) }
     fun parse(s: String): LocalDate = LocalDate.parse(s)
-    fun range(from: LocalDate, to: LocalDate) = "${short(from)} – ${short(to)}"
+
+    /** "Dec 21 – 27", or "Dec 28 – Jan 3" when the month changes. */
+    fun range(from: LocalDate, to: LocalDate) =
+        "${short(from)} – ${if (from.year == to.year && from.month == to.month) to.dayOfMonth.toString() else short(to)}"
 }
+
+/** Today's date, which moves on at midnight and when the app comes back into view on a later day. */
+@Composable
+fun rememberToday(): LocalDate {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var today by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(Dates.today()) }
+    androidx.compose.runtime.DisposableEffect(context, owner) {
+        val clock = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: android.content.Intent) { today = Dates.today() }
+        }
+        val filter = android.content.IntentFilter(android.content.Intent.ACTION_TIME_TICK).apply {
+            addAction(android.content.Intent.ACTION_TIME_CHANGED)
+            addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        val resumed = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_START) today = Dates.today() }
+        context.registerReceiver(clock, filter)
+        owner.lifecycle.addObserver(resumed)
+        onDispose {
+            context.unregisterReceiver(clock)
+            owner.lifecycle.removeObserver(resumed)
+        }
+    }
+    return today
+}
+
+/**
+ * The date a screen shows, as text. It opens on [current] (today, or this week's Monday) and follows it when the date
+ * moves on, unless another date was chosen: that one stays.
+ */
+@Composable
+fun rememberShownDate(current: LocalDate): androidx.compose.runtime.MutableState<String> {
+    val shown = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(current.toString()) }
+    var was by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(current.toString()) }
+    androidx.compose.runtime.LaunchedEffect(current) {
+        if (shown.value == was) shown.value = current.toString()
+        was = current.toString()
+    }
+    return shown
+}
+
+/** Whether this phone's text is large enough that things side by side no longer fit, so they go one above the other. */
+@Composable
+internal fun largeText(): Boolean = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
 
 /** Members first, in household order. */
 fun Household.members() = people.filter { it.kind == PersonKind.MEMBER }
@@ -188,7 +265,7 @@ fun ScreenScaffold(
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     snackbar: androidx.compose.material3.SnackbarHostState? = null,
     floating: @Composable () -> Unit = {},
-    /** Show the notifications bell: the main screens do. */
+    /** Show the notifications bell and the way to Settings: the main screens do. */
     inbox: Boolean = false,
     content: @Composable (androidx.compose.foundation.layout.PaddingValues) -> Unit,
 ) {
@@ -203,7 +280,7 @@ fun ScreenScaffold(
                         )
                     }
                 },
-                actions = { actions(); if (inbox) InboxBell() },
+                actions = { actions(); if (inbox) { InboxBell(); SettingsButton() } },
                 // The bars' shade, like the bottom bar, a step up from the page.
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -216,6 +293,26 @@ fun ScreenScaffold(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         content = content,
     )
+}
+
+/** Opens Settings; provided by the app around the main screens. */
+val LocalOpenSettings = compositionLocalOf<(() -> Unit)?> { null }
+
+/** The way to Settings on every main screen: this phone's person, or a gear on a phone that's no one's. */
+@Composable
+private fun SettingsButton() {
+    val open = LocalOpenSettings.current ?: return
+    // Blank until it's loaded, so the gear doesn't flash first.
+    val face by rememberQuery {
+        val h = store.household()
+        val me = ThisPhone.personId(store, h)
+        if (h == null || me == null) "" else store.avatars()[me] ?: PlanView.defaultAvatar(h, me)
+    }
+    IconButton(onClick = open) {
+        val f = face ?: return@IconButton
+        if (f.isEmpty()) Icon(Icons.Outlined.Settings, "Settings")
+        else Avatar(f, 32, Modifier.clearAndSetSemantics { contentDescription = "You and Settings" })
+    }
 }
 
 /** Undo offers shown by the app-level snackbar, so they survive navigating away from the screen that made the change. */
@@ -236,21 +333,28 @@ object UndoBus {
 
 private val AVATAR_BACKGROUNDS = listOf(0xFFE3F5C8, 0xFFEDE3FA, 0xFFFBE0EC, 0xFFDDEFFB, 0xFFFFF0CC, 0xFFDDF5EE)
 
-/** A person's emoji avatar in a pastel circle. */
+/**
+ * A person's emoji avatar in a pastel circle. A screen reader passes over it, since their name is beside it nearly
+ * everywhere; [says] is what it's called where it stands alone.
+ */
 @Composable
-fun Avatar(emoji: String, size: Int = 32, modifier: Modifier = Modifier) {
+fun Avatar(emoji: String, size: Int = 32, modifier: Modifier = Modifier, says: String? = null) {
     val bg = Color(AVATAR_BACKGROUNDS[(emoji.hashCode() and 0x7fffffff) % AVATAR_BACKGROUNDS.size])
-    Surface(modifier.width(size.dp).height(size.dp), shape = androidx.compose.foundation.shape.CircleShape, color = bg) {
+    Surface(modifier.clearAndSetSemantics { says?.let { contentDescription = it } }.width(size.dp).height(size.dp), shape = androidx.compose.foundation.shape.CircleShape, color = bg) {
         Box(contentAlignment = Alignment.Center) {
             Text(emoji, fontSize = androidx.compose.ui.unit.TextUnit((size * 0.55f), androidx.compose.ui.unit.TextUnitType.Sp))
         }
     }
 }
 
-/** Overlapping avatars, like the attendee badges on a meal card. */
+/** "Sam", "Sam and Alex", "Sam, Alex and Kim". */
+internal fun spoken(items: List<String>): String =
+    if (items.size < 2) items.joinToString() else items.dropLast(1).joinToString() + " and " + items.last()
+
+/** Overlapping avatars, like the attendee badges on a meal card, read out as "For Sam and Alex" from their [names]. */
 @Composable
-fun AvatarStack(emojis: List<String>, size: Int = 26) {
-    Box {
+fun AvatarStack(emojis: List<String>, names: List<String>, size: Int = 26) {
+    Box(Modifier.clearAndSetSemantics { if (names.isNotEmpty()) contentDescription = "For " + spoken(names) }) {
         emojis.forEachIndexed { i, e ->
             Avatar(e, size, Modifier.padding(start = (i * size * 0.7f).dp))
         }

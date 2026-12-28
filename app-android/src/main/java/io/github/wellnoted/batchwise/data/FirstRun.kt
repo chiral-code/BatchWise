@@ -82,7 +82,7 @@ object FirstRun {
 
     fun evidence(store: Store) = FirstRunEvidence(
         people = store.household()?.people?.size ?: 0,
-        serverConfigured = !store.meta(SyncClient.META_URL).isNullOrBlank() && !store.meta(SyncClient.META_TOKEN).isNullOrBlank(),
+        serverConfigured = !store.meta(SyncClient.META_URL).isNullOrBlank() && SyncToken.isSet(store),
         recipes = store.recipeCount(),
     )
 

@@ -1,5 +1,9 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -62,9 +66,12 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.MealSource
 import io.github.wellnoted.batchwise.core.household.PlanCalculator
 import io.github.wellnoted.batchwise.core.household.PlanEntry
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.Balance
+import io.github.wellnoted.batchwise.data.Store
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -73,11 +80,11 @@ import java.io.File
 /**
  * Tells the screen we came from that cooking finished, so it can lead into
  * the record-cooking flow it already has: the recipe screen's weigh-the-batch
- * dialog, or a prep session's Portion dialog. The value is a recipe id; the
- * screen that shows that recipe takes it and clears it.
+ * dialog, or a prep session's Portion dialog for each recipe in turn. The
+ * value is what was cooked; the screen it belongs to takes it and clears it.
  */
 object CookingFinish {
-    val recipeId = MutableStateFlow<String?>(null)
+    val recipeIds = MutableStateFlow(emptyList<String>())
 }
 
 private class CookData(
@@ -89,15 +96,20 @@ private class CookData(
     val forWhom: String,
 )
 
-/** Where the page position is remembered, so leaving mid-cook and coming back resumes. */
-private fun positionKey(ids: List<String>, from: String?) = "cook_pos/" + ids.sorted().joinToString(",") + (from?.let { "/$it" } ?: "")
+/** The plan as [CookingAudience] reads it, for a recipe cooked now for a meal in the next two months. */
+fun cookingPlan(store: Store): List<PlanEntry> {
+    val today = Dates.today()
+    val (first, last) = CookDays.window(today.toString(), today.plusDays(60).toString())
+    return store.scopedPlanEntries(first, last)
+}
 
 /**
  * Cooking Mode: one step per page, big and readable, over the recipe's photo,
  * with a timeline bar along the top, a preview of the next step, and the
  * ingredients that step uses at this person's amounts (or the batch's, in a
- * prep session). Pass one recipe id with no dates for a single recipe, or the
- * session's ids and dates for a prep session.
+ * prep session). Pass one recipe id with no [to] for a single recipe, with the
+ * day of the meal it's for as [from] when there is one, or the session's ids
+ * and dates for a prep session.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -114,10 +126,12 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
             CookData(plan, units, photos, "the whole batch")
         } else {
             val recipe = store.recipe(recipeIds.first()) ?: return@rememberQuery null
-            val calculator = PlanCalculator(household, store::recipe, catalog)
             val today = Dates.today()
-            // The plan decides who it is for: today's meal of this recipe, else the next one planned.
-            val audience = CookingAudience.choose(recipeIds.first(), store.scopedPlanEntries(today.toString(), today.plusDays(60).toString()), today.toString(), household)
+            val around = cookingPlan(store)
+            // Made on the day, it's sized as it is on the plate; a batch is made at the normal targets, as it was bought.
+            val calculator = if (recipe.prep.onTheDay) Balance.calculator(store, catalog, household, plan = around) else PlanCalculator(household, store::recipe, catalog, plan = around)
+            // The plan decides who it is for: the batch for the meal it was opened on ([from]), else for the next one planned.
+            val audience = CookingAudience.choose(recipeIds.first(), around, today.toString(), household, store::recipe, on = from)
             val planned = audience?.let { a -> a.entries.mapNotNull { runCatching { calculator.portions(it) }.getOrNull() } }.orEmpty()
             // Everyone's amounts added up, line by line: the whole meal for the attendees.
             val together = HashMap<RecipeIngredient, Quantity?>()
@@ -135,7 +149,7 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
             // Not planned (or can't be portioned): this person's portion when the recipe can be portioned, otherwise one serving as written.
             val portion = if (usePlan) null else person?.let {
                 runCatching {
-                    calculator.portions(PlanEntry("cooking", today.toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
+                    PlanCalculator(household, store::recipe, catalog).portions(PlanEntry("cooking", today.toString(), "dinner", MealSource.FromRecipe(recipeIds.first()), listOf(Attendee(it.id))))
                         ?.portions?.firstOrNull()
                 }.getOrNull()
             }
@@ -164,7 +178,7 @@ fun CookingModeScreen(recipeIds: List<String>, from: String?, to: String?, onExi
 private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to: String?, onExit: () -> Unit) {
     val c = appContainer()
     val plan = d.plan
-    val key = positionKey(recipeIds, from)
+    val key = io.github.wellnoted.batchwise.data.cookingPositionKey(recipeIds, from)
     val saved = remember(key) { c.store.meta(key)?.toIntOrNull() ?: 0 }
     val pager = rememberPagerState(initialPage = plan.clamp(saved)) { plan.size }
     val scope = rememberCoroutineScope()
@@ -181,7 +195,7 @@ private fun CookingPages(d: CookData, recipeIds: List<String>, from: String?, to
     fun go(to: Int) { scope.launch { pager.animateScrollToPage(plan.clamp(to)) } }
     fun finish() {
         c.store.setMeta(key, "0")
-        CookingFinish.recipeId.value = plan.recipes.first().first
+        CookingFinish.recipeIds.value = plan.recipes.map { it.first }
         onExit()
     }
     val current = plan.pages[page]
@@ -307,7 +321,14 @@ private fun Timeline(plan: CookingPlan, current: Int, colors: Map<String, Color>
         plan.segments(current).forEach { s ->
             val tint = colors.getValue(s.recipeId)
             // The whole 40dp height is the tap target; the visible bar is slim, and thicker for the current step.
-            Box(Modifier.weight(s.weight).height(40.dp).clickable(onClickLabel = "Go to step ${s.pageIndex + 1}") { onJump(s.pageIndex) }, contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.weight(s.weight).height(40.dp).clickable(onClickLabel = "Go to this step") { onJump(s.pageIndex) }
+                    .semantics {
+                        contentDescription = "Step ${s.pageIndex + 1} of ${plan.size}"
+                        stateDescription = when (s.state) { SegmentState.DONE -> "Done"; SegmentState.CURRENT -> "Current step"; SegmentState.TODO -> "Not done yet" }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
                 Box(
                     Modifier.fillMaxWidth().height(if (s.state == SegmentState.CURRENT) 14.dp else 8.dp).clip(RoundedCornerShape(4.dp))
                         .background(
@@ -316,7 +337,9 @@ private fun Timeline(plan: CookingPlan, current: Int, colors: Map<String, Color>
                                 SegmentState.CURRENT -> tint
                                 SegmentState.TODO -> tint.copy(alpha = if (s.handsFree) 0.18f else 0.38f)
                             },
-                        ),
+                        )
+                        // The pale fill alone is too faint to make out.
+                        .then(if (s.state == SegmentState.TODO) Modifier.border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (s.handsFree && s.state != SegmentState.DONE) Box(Modifier.size(4.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), CircleShape))

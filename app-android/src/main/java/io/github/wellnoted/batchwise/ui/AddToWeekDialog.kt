@@ -50,9 +50,7 @@ import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.data.Planning
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 
-private val LONG_DAY = DateTimeFormatter.ofPattern("EEEE, d MMM")
 
 /**
  * Add a recipe to one or more days (cook once, eat over several days), for
@@ -221,6 +219,6 @@ private fun dayLabel(d: LocalDate, today: LocalDate) = when (d) {
     today -> "Today"
     today.plusDays(1) -> "Tomorrow"
     today.minusDays(1) -> "Yesterday"
-    else -> LONG_DAY.format(d)
+    else -> Dates.long(d)
 }
 

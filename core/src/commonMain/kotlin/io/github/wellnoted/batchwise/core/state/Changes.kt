@@ -344,7 +344,12 @@ sealed interface Change {
         // A meal is stamped with the trip its people are on, so it stays on that trip's plan once they are home.
         override fun apply(s: Snapshot) = s.copy(data = s.data.copy(plan = s.data.plan.upsert(Trips.stamp(s.data.household, entry), position) { it.id }))
         override fun wholeRecords(before: Snapshot): List<Change> = listOf(copy(entry = Trips.stamp(before.data.household, entry)))
-        override fun keys(before: Snapshot) = setOf("plan:${entry.id}")
+
+        /** The meal holds everyone's logged amounts ([SetAttendeeAmounts]), so saving it touches those too: one logged elsewhere meanwhile isn't lost unnoticed. */
+        override fun keys(before: Snapshot): Set<String> {
+            val was = before.data.plan.firstOrNull { it.id == entry.id }?.attendees.orEmpty()
+            return setOf("plan:${entry.id}") + (was + entry.attendees).map { "portion:${entry.id}:${it.personId}" }
+        }
         override fun inverse(before: Snapshot) =
             listOf(before.data.plan.firstOrNull { it.id == entry.id }?.let(::UpsertPlanEntry) ?: DeletePlanEntry(entry.id))
     }
@@ -577,7 +582,7 @@ sealed interface Change {
         }
         override fun keys(before: Snapshot) = setOf("inventory:${item.id}")
         override fun inverse(before: Snapshot) =
-            listOf(before.data.inventory.firstOrNull { it.id == item.id }?.let(::UpsertInventoryItem) ?: DeleteInventoryItem(item.id))
+            if (before.item(item.id) == null) listOf(DeleteInventoryItem(item.id)) else apply(before).itemRecords(before, item.id)
     }
 
     @Serializable @SerialName("delete_inventory_item")
@@ -695,7 +700,7 @@ sealed interface Change {
 
         override fun keys(before: Snapshot) = setOf("inventory:$id") + if (splits(before)) setOf("inventory:$splitId") else emptySet()
         override fun inverse(before: Snapshot) =
-            before.restoreEdited(id) + if (splits(before)) listOf(before.item(splitId)?.let(::UpsertInventoryItem) ?: DeleteInventoryItem(splitId)) else emptyList()
+            apply(before).itemRecords(before, id, splitId)
         override fun wholeRecords(before: Snapshot) = before.itemRecords(apply(before), id, splitId)
     }
 
@@ -1156,6 +1161,54 @@ sealed interface Change {
         override fun inverse(before: Snapshot) = before.data.extras.restore { it.id == id }.map { (x, i) -> UpsertExtraItem(x, i) }
     }
 
+    /**
+     * Checks [items] off the shopping list [list], or unchecks them. [list] is the list's key
+     * ([io.github.wellnoted.batchwise.core.cart.CartPushes.listKey]) and [items] are [io.github.wellnoted.batchwise.core.shopping.ListItem.key]s.
+     * Two people shopping from one list touch different items, or agree about the same one, so these merge.
+     */
+    @Serializable @SerialName("set_list_check")
+    data class SetListCheck(val list: String, val items: List<String>, val checked: Boolean = true) : Change {
+        init {
+            require(list.isNotBlank()) { "name the list" }
+            require(items.isNotEmpty()) { "name an item to check off" }
+        }
+        override val domain get() = Domain.LISTS
+        override val mergeable get() = true
+        override fun describe() = (if (items.size == 1) "1 item" else "${items.size} items").let { if (checked) "Check $it off the list $list" else "Uncheck $it on the list $list" }
+        override fun apply(s: Snapshot): Snapshot {
+            val had = s.data.listChecks[list].orEmpty()
+            val now = if (checked) had + items else had - items.toSet()
+            return s.copy(data = s.data.copy(listChecks = if (now.isEmpty()) s.data.listChecks - list else s.data.listChecks + (list to now)))
+        }
+        override fun keys(before: Snapshot) = items.mapTo(linkedSetOf()) { "$KEY$list:$it" }
+        override fun inverse(before: Snapshot): List<Change> {
+            val had = before.data.listChecks[list].orEmpty()
+            val changed = items.distinct().filter { (it in had) != checked }
+            return if (changed.isEmpty()) emptyList() else listOf(SetListCheck(list, changed, !checked))
+        }
+
+        companion object {
+            /** The summary every check-off is saved under, so a phone sends a run of them as one. */
+            const val SUMMARY = "Shopping list check-offs"
+
+            /** How the record keys of check-offs start. */
+            const val KEY = "check:"
+
+            /** Whether an edit with these record [keys] is only check-offs. A trip to the store makes dozens, so histories leave them out. */
+            fun isOnly(keys: Collection<String>) = keys.isNotEmpty() && keys.all { it.startsWith(KEY) }
+
+            /** The changes that take what's checked from [before] to [after]. */
+            fun between(before: Map<String, Set<String>>, after: Map<String, Set<String>>): List<SetListCheck> = (before.keys + after.keys).flatMap { list ->
+                val had = before[list].orEmpty()
+                val want = after[list].orEmpty()
+                listOfNotNull(
+                    (had - want).takeIf { it.isNotEmpty() }?.let { SetListCheck(list, it.toList(), false) },
+                    (want - had).takeIf { it.isNotEmpty() }?.let { SetListCheck(list, it.toList()) },
+                )
+            }
+        }
+    }
+
     /** Adds a store, or renames one. Its id, and so its routing rules and products, stay the same. */
     @Serializable @SerialName("upsert_store")
     data class UpsertStore(val store: Store, val position: Int? = null) : Change {
@@ -1258,13 +1311,16 @@ private fun Snapshot.editItem(id: String, edit: (InventoryItem) -> InventoryItem
 private fun Snapshot.restoreEdited(id: String): List<Change> = item(id)?.let { listOf(Change.UpsertInventoryItem(it)) } ?: emptyList()
 
 /** Whole-record changes taking inventory items [ids] from this state to [after]. */
-private fun Snapshot.itemRecords(after: Snapshot, vararg ids: String): List<Change> = ids.distinct().mapNotNull { id ->
+private fun Snapshot.itemRecords(after: Snapshot, vararg ids: String): List<Change> = ids.distinct().flatMap { id ->
     val was = item(id)
     val now = after.item(id)
     when {
-        now != null -> if (now == was) null else Change.UpsertInventoryItem(now)
-        was != null -> Change.DeleteInventoryItem(id)
-        else -> null
+        now == was -> emptyList()
+        now == null -> listOf(Change.DeleteInventoryItem(id))
+        // Back to the default area of the same type. Saving the item without an area keeps the one it has, so it's taken out and put back.
+        now.areaId == null && was?.areaId != null && was.location == now.location ->
+            listOf(Change.DeleteInventoryItem(id), Change.UpsertInventoryItem(now, after.data.inventory.indexOfFirst { it.id == id }))
+        else -> listOf(Change.UpsertInventoryItem(now))
     }
 }
 

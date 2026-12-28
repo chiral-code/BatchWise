@@ -121,7 +121,7 @@ data class PlannedLeftover(
     val name: String,
     val recipeId: String? = null,
 ) {
-    fun entry() = PlanEntry(PlanEntry.idFor(date, occasionId, people), date, occasionId, MealSource.Leftover(inventoryItemId), people.map { Attendee(it) })
+    fun entry() = PlanEntry(PlanEntry.idFor(date, occasionId, people), date, occasionId, MealSource.Leftover(inventoryItemId, recipeId), people.map { Attendee(it) })
 }
 
 @Serializable
@@ -131,7 +131,7 @@ data class GeneratedPlan(
     val leftovers: List<PlannedLeftover> = emptyList(),
 ) {
     fun entries(): List<PlanEntry> =
-        chunks.flatMap { c -> c.days.map { d -> PlanEntry.ofRecipe(d, c.occasionId, c.recipeId, c.people.map { Attendee(it) }) } } +
+        chunks.flatMap { c -> c.days.map { d -> PlanEntry.ofRecipe(d, c.occasionId, c.recipeId, c.people.map { Attendee(it) }).copy(cookOn = c.days.min()) } } +
             leftovers.map { it.entry() }
 
     /** Saving the plan: one change per entry, to submit or commit as one undoable batch. */

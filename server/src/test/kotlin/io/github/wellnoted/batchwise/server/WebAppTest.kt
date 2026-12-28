@@ -132,7 +132,7 @@ class WebAppTest {
 
         val gz = c.get("/app/app.css") { header(HttpHeaders.AcceptEncoding, "gzip") }
         assertEquals("gzip", gz.headers[HttpHeaders.ContentEncoding])
-        assertTrue(String(GZIPInputStream(ByteArrayInputStream(gz.readRawBytes())).readBytes()).contains("--primary: #1F8A4C"))
+        assertTrue(String(GZIPInputStream(ByteArrayInputStream(gz.readRawBytes())).readBytes()).contains("--primary: #1A7540"))
 
         assertEquals(HttpStatusCode.Unauthorized, c.get("/api/household").status)
         assertEquals(HttpStatusCode.Unauthorized, c.get("/api/web/me").status)

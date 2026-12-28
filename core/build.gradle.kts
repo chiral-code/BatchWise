@@ -11,7 +11,7 @@ kotlin {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
     }
     // Node only runs the tests, and the Kotlin Gradle plugin fetches it. Building needs no Node.
-    js(IR) {
+    js {
         nodejs()
     }
 
@@ -19,6 +19,8 @@ kotlin {
         commonMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
         }
+        // Random households and shrinking, used by the phone's tests too.
+        commonTest { kotlin.srcDir("src/propertyTesting/kotlin") }
         commonTest.dependencies {
             implementation(kotlin("test"))
         }

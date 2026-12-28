@@ -154,7 +154,7 @@ class KrogerClient(private val transport: SyncTransport) {
         /** A client for the server this phone is connected to, or null when none is. */
         fun configured(store: Store): KrogerClient? {
             val url = store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() } ?: return null
-            val token = store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
+            val token = SyncToken.get(store) ?: return null
             return KrogerClient(HttpTransport(url, token))
         }
     }

@@ -178,7 +178,7 @@ class ServerTest {
         assertFalse("set_meal" in readerTools, "read-only tokens don't see write tools")
 
         val portions = client.tool(agentToken, "get_recipe", """{"id":"bowl","people":["thomas"],"date":"2026-10-19","occasion":"dinner"}""")
-        assertTrue(portions.contains("\"targetKcal\": 660"), portions)
+        assertTrue(portions.contains("\"targetKcal\":660"), portions)
 
         // Inventory is direct for this agent; plan changes are proposals.
         assertTrue(client.tool(agentToken, "update_inventory", """{"items":[{"name":"Rice","food_id":"rice","amount":500,"unit":"g","location":"pantry"}]}""").contains("applied"))

@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LocalBar
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -62,14 +65,26 @@ import io.github.wellnoted.batchwise.data.PlanView
 import io.github.wellnoted.batchwise.data.PlannedDrinks
 import io.github.wellnoted.batchwise.data.Planning
 import io.github.wellnoted.batchwise.data.ThisPhone
+import io.github.wellnoted.batchwise.core.household.Household
+import io.github.wellnoted.batchwise.data.LoggedBatch
 import io.github.wellnoted.batchwise.data.UndoRefused
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-private val COOK = Color(0xFFEF6F8E)
-private val EAT = Color(0xFF8CC63F)
+/** A day on the cooking grid: a square for one it's cooked on, a circle for one it's only eaten on, so they differ by more than color. */
+@Composable
+private fun DayMark(cook: Boolean, size: Int = 14) = Box(
+    Modifier.size(size.dp).background(if (cook) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary, if (cook) RoundedCornerShape((size / 5).dp) else CircleShape),
+)
+
+/** A row of the cooking grid read out: "Cooked and eaten Sunday, eaten Monday and Tuesday". */
+internal fun gridRowText(cook: List<LocalDate>, eat: List<LocalDate>): String {
+    fun days(d: List<LocalDate>) = spoken(d.map { it.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()) })
+    return listOfNotNull(cook.takeIf { it.isNotEmpty() }?.let { "cooked and eaten " + days(it) }, eat.takeIf { it.isNotEmpty() }?.let { "eaten " + days(it) })
+        .joinToString().replaceFirstChar { it.uppercase() }
+}
 
 @Composable
 fun WeekScreen(
@@ -80,30 +95,43 @@ fun WeekScreen(
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var mondayText by rememberSaveable { mutableStateOf(Dates.monday(Dates.today()).toString()) }
+    var mondayText by rememberShownDate(Dates.monday(rememberToday()))
     var mainsOnly by rememberSaveable { mutableStateOf(false) }
+    // This week's days before today, folded into one row until it's tapped.
+    var showGone by rememberSaveable { mutableStateOf(false) }
     val monday = LocalDate.parse(mondayText)
     val sunday = monday.plusDays(6)
-    val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestUndoable() }
+    val data by rememberQuery(mondayText) { PlanView.build(store, catalog, monday.toString(), sunday.toString()) to store.latestPlanChange()?.let { it to readableChange(it.summary, store.household()) } }
     // Drinks are each person's own: the count is this phone's person's.
     val drinks by rememberQuery(mondayText) { PlannedDrinks.perDay(store, monday.toString(), sunday.toString(), ThisPhone.personId(store)) }
     val thisWeek = monday == Dates.monday(Dates.today())
+    var undoing by remember { mutableStateOf<Pair<LoggedBatch, String>?>(null) }
+    undoing?.let { (change, says) ->
+        // Says what will be undone first: the change may have been made on another day, week or screen.
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { undoing = null },
+            title = { Text("Undo this change?") },
+            text = { Text("The last change to the plan was:\n\n$says") },
+            confirmButton = {
+                TextButton(onClick = {
+                    undoing = null
+                    scope.launch {
+                        val msg = withContext(Dispatchers.IO) {
+                            runCatching { c.store.undo(change.localId); "Undone" }.getOrElse { (it as? UndoRefused)?.message ?: "Couldn't undo" }
+                        }
+                        context.toast(msg)
+                    }
+                }) { Text("Undo") }
+            },
+            dismissButton = { TextButton(onClick = { undoing = null }) { Text("Cancel") } },
+        )
+    }
 
     ScreenScaffold(
         if (thisWeek) "This week" else Dates.range(monday, sunday),
         actions = {
-            IconButton(onClick = { mondayText = monday.minusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
-            if (!thisWeek) TextButton(onClick = { mondayText = Dates.monday(Dates.today()).toString() }) { Text("Now") }
-            IconButton(onClick = { mondayText = monday.plusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
             val u = data?.second
-            IconButton(enabled = u != null, onClick = {
-                if (u != null) scope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        runCatching { c.store.undo(u.localId); "Undone: ${u.summary}" }.getOrElse { (it as? UndoRefused)?.message ?: "Couldn't undo" }
-                    }
-                    context.toast(msg)
-                }
-            }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo ${u?.summary ?: ""}") }
+            IconButton(enabled = u != null, onClick = { undoing = u }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo the last change to the plan") }
         },
         inbox = true,
         floating = {
@@ -133,6 +161,15 @@ fun WeekScreen(
         val mains = setOf("lunch", "dinner")
         val shown = v.entries.filter { !mainsOnly || it.entry.occasionId in mains }
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)) {
+            // Moving between weeks sits under the bar, as on the Day screen.
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { mondayText = monday.minusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week") }
+                    Text(Dates.range(monday, sunday), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (!thisWeek) TextButton(onClick = { mondayText = Dates.monday(Dates.today()).toString() }) { Text("This week") }
+                    IconButton(onClick = { mondayText = monday.plusWeeks(1).toString() }) { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week") }
+                }
+            }
             item {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 48.dp, vertical = 8.dp)) {
                     SegmentedButton(!mainsOnly, { mainsOnly = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("All") }
@@ -140,7 +177,11 @@ fun WeekScreen(
                 }
             }
             if (shown.isNotEmpty()) item { CookGrid(shown, monday) { ids -> onPrepSession(ids, monday.toString(), sunday.toString()) } }
-            items((0L..6L).map { monday.plusDays(it) }, key = { it.toString() }) { day ->
+            val gone = goneDays(monday, Dates.today())
+            if (gone.isNotEmpty()) item(key = "gone") {
+                GoneRow(shown.count { e -> gone.any { it.toString() == e.entry.date } }, showGone) { showGone = !showGone }
+            }
+            items((0L..6L).map { monday.plusDays(it) }.filter { showGone || it !in gone }, key = { it.toString() }) { day ->
                 DaySection(day, v, shown.filter { it.entry.date == day.toString() }, drinks?.get(day.toString()) ?: 0, onOpenEntry, onPick, onOpenDrinks) { e ->
                     scope.launch {
                         val id = withContext(Dispatchers.IO) { Planning.remove(c.store, e.entry, e.title) }
@@ -149,6 +190,31 @@ fun WeekScreen(
                 }
             }
         }
+    }
+}
+
+/** A change's [summary] as a person reads it: "Remove Chili from Sun, Dec 27 dinner", with a name in place of an id. */
+internal fun readableChange(summary: String, household: Household?): String {
+    val named = household?.people.orEmpty().firstOrNull { summary.endsWith(" for ${it.id}") }
+        ?.let { summary.removeSuffix(it.id) + it.name } ?: summary
+    return Dates.readable(named)
+}
+
+/** The days of the week from [monday] that are over, when it's the week [today] is in. Another week shows whole. */
+internal fun goneDays(monday: LocalDate, today: LocalDate): List<LocalDate> =
+    if (Dates.monday(today) != monday) emptyList() else (0L..6L).map { monday.plusDays(it) }.filter { it < today }
+
+@Composable
+private fun GoneRow(meals: Int, open: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Earlier this week · $meals meal${if (meals == 1) "" else "s"}", Modifier.weight(1f),
+            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) "Hide earlier days" else "Show earlier days", tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -169,7 +235,8 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // The rows say their days themselves.
+            Row(Modifier.clearAndSetSemantics { }, verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f))
                 listOf("M", "T", "W", "T", "F", "S", "S").forEach { Text(it, Modifier.width(26.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium) }
             }
@@ -181,24 +248,23 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
                 // Picking works as on the Shopping overview: a picked recipe is highlighted, tapping it again lets it go.
                 Row(
                     Modifier.fillMaxWidth()
-                        .then(if (picking) Modifier.pickable(on) { picked = if (on) picked - id else picked + id } else Modifier)
+                        .then(if (picking) Modifier.pickable(on) { picked = if (on) picked - id else picked + id } else Modifier.semantics(mergeDescendants = true) { })
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(Modifier.weight(1f).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RecipeThumb(first.imagePath, 40)
+                        // Large text needs the picture's room for the title's words.
+                        if (!largeText()) RecipeThumb(first.imagePath, 40)
                         Text(
                             first.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                             fontWeight = if (on) FontWeight.SemiBold else null,
                             color = if (picking && !on) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    (0L..6L).forEach { d ->
-                        val date = monday.plusDays(d).toString()
-                        val here = es.filter { it.entry.date == date }
-                        Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                            if (here.isNotEmpty()) Box(Modifier.size(14.dp).background(if (here.any { it.cookDay }) COOK else EAT, CircleShape))
-                        }
+                    // Each day with something: whether it's cooked then.
+                    val days = (0L..6L).map { d -> monday.plusDays(d) }.associateWith { day -> es.filter { it.entry.date == day.toString() }.takeIf { it.isNotEmpty() }?.any { it.cookDay } }
+                    Row(Modifier.clearAndSetSemantics { contentDescription = gridRowText(days.filterValues { it == true }.keys.toList(), days.filterValues { it == false }.keys.toList()) }) {
+                        days.values.forEach { cook -> Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) { cook?.let { DayMark(it) } } }
                     }
                 }
             }
@@ -206,8 +272,8 @@ private fun CookGrid(entries: List<EntryView>, monday: LocalDate, onPrep: (List<
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
                 Text(if (prepMinutes >= 60) "${prepMinutes / 60}h ${prepMinutes % 60}m" else "${prepMinutes}m", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                Box(Modifier.size(10.dp).background(COOK, CircleShape)); Text("Prep & Eat", style = MaterialTheme.typography.labelMedium)
-                Box(Modifier.size(10.dp).background(EAT, CircleShape)); Text("Eat", style = MaterialTheme.typography.labelMedium)
+                DayMark(true, 10); Text("Prep & Eat", style = MaterialTheme.typography.labelMedium)
+                DayMark(false, 10); Text("Eat", style = MaterialTheme.typography.labelMedium)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!picking) {
@@ -234,7 +300,7 @@ private fun DaySection(
     val sorted = entries.sortedBy { e -> occasions.indexOfFirst { it.first == e.entry.occasionId }.let { if (it < 0) 99 else it } }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(dayTitle(day).let { if (it == Dates.day(day)) java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMM").format(day) else it },
+            Text(dayTitle(day).let { if (it == Dates.day(day)) Dates.long(day) else it },
                 Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             // Only days with drinks get the count; it opens the day with its drinks showing.
             if (drinks > 0) Row(
@@ -259,20 +325,20 @@ private fun DaySection(
 private fun WeekMealRow(e: EntryView, v: PlanView, occasions: List<Pair<String, String>>, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onRemove: (EntryView) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val label = occasions.firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
-    // The first member's portion, as meal-prep apps usually show it; the detail screen has everyone's.
-    val kcal = e.entry.attendees.firstNotNullOfOrNull { e.kcalFor(it.personId) }
+    // This phone's person's portion, as the Day screen shows it, or the first one's when they aren't eating it.
+    val kcal = ThisPhone.first(e.entry.attendees, v.me) { it.personId }.firstNotNullOfOrNull { e.kcalFor(it.personId) }
     Row(Modifier.fillMaxWidth().clickable { onOpenEntry(e) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(64.dp)) { RecipeThumb(e.imagePath, 64) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "$label · " + (kcal?.let { "$it cal" } ?: "not portioned") + if (!e.cookDay) " · leftover" else "",
+                    "$label · " + (kcal?.let { "$it kcal" } ?: "not portioned") + if (!e.cookDay) " · leftover" else "",
                     // The text gives way, not the avatars.
                     Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, 20)
+                AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, e.entry.attendees.map { v.household.person(it.personId)?.name ?: it.personId }, 20)
             }
             Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }

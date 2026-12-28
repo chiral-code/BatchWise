@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
+import io.github.wellnoted.batchwise.core.recipe.Step
+import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -38,6 +41,49 @@ data class MatchReport(val recipesChecked: Int, val recipesChanged: Int, val lin
 
 /** A recipe as `get_recipe` gives it: the recipe itself, how it's prepped, its photo and each person's portion. */
 data class RecipeDetail(val recipe: Recipe, val prep: String, val prepGuess: String?, val image: String?, val portions: List<PortionView>, val problems: String?)
+
+/** A line being edited: amounts and names as text, with the parts the form doesn't show carried over. */
+data class EditLine(val quantity: String, val unit: MeasureUnit?, val name: String, val prep: String, val original: RecipeIngredient?) {
+    constructor(i: RecipeIngredient) : this(i.quantity?.let(EditRecipe::text).orEmpty(), i.unit, i.name, i.prep.orEmpty(), i)
+
+    /** The amount typed, or the recipe's own number, exact, when the text wasn't touched. */
+    val amount: Double? get() = original?.quantity?.takeIf { EditRecipe.text(it) == quantity } ?: EditRecipe.amount(quantity)
+}
+
+/** The Edit recipe form's text and numbers. */
+object EditRecipe {
+    /** An amount as the form shows it: "0.25", "1.333". */
+    fun text(x: Double): String = (kotlin.math.round(x * 1000) / 1000).toString().removeSuffix(".0")
+
+    private val FRACTIONS = mapOf('½' to "1/2", '⅓' to "1/3", '⅔' to "2/3", '¼' to "1/4", '¾' to "3/4", '⅛' to "1/8", '⅜' to "3/8", '⅝' to "5/8", '⅞' to "7/8")
+    // Grouped as a whole: matchEntire in the browser anchors the two ends of the text, not each alternative.
+    private val AMOUNT = Regex("""(?:(\d*\.?\d+|\d+\.)|(?:(\d+)\s+)?(\d+)/(\d+))""")
+
+    /** "1.5", "1/2", "1 1/2" or "1½" as a number, or null when it isn't one. */
+    fun amount(text: String): Double? {
+        val plain = text.map { c -> FRACTIONS[c]?.let { " $it" } ?: c.toString() }.joinToString("").trim()
+        val (number, whole, top, bottom) = AMOUNT.matchEntire(plain)?.destructured ?: return null
+        if (number.isNotEmpty()) return number.toDouble()
+        if (bottom.toInt() == 0) return null
+        return (whole.toIntOrNull() ?: 0) + top.toDouble() / bottom.toInt()
+    }
+
+    /** [r] with the form's edits. What wasn't changed stays exactly as it was. */
+    fun build(r: Recipe, title: String, intro: String, servings: String, lines: List<EditLine>, steps: String): Recipe {
+        val byText = r.steps.associateBy { it.text }
+        return r.copy(
+            title = title.trim(),
+            intro = intro.trim().ifEmpty { null },
+            servings = if (servings == text(r.servings)) r.servings else servings.toDouble(),
+            ingredients = lines.map { l ->
+                val base = l.original?.takeIf { it.name == l.name.trim() } ?: RecipeIngredient(l.name.trim())
+                base.copy(quantity = l.amount, unit = if (l.quantity.isBlank()) null else l.unit, prep = l.prep.trim().ifEmpty { null })
+            },
+            // Unchanged steps keep their timers and notes; new text is a plain step.
+            steps = steps.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { byText[it] ?: Step(it) },
+        )
+    }
+}
 
 /** The categories recipes are filed under, as the phone names them. */
 enum class Category(val key: String, val label: String) { BREAKFAST("breakfast", "Breakfast"), MAIN("main", "Lunch/Dinner"), SNACK("snack", "Snack"), DRINK("drink", "Drinks") }

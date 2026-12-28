@@ -1,8 +1,6 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
 import io.github.wellnoted.batchwise.core.state.ProposalView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -20,18 +18,19 @@ import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.Ul
 import kotlin.js.Date
 
-/** "Sun 1 Nov, 7:42 pm" in this browser's time zone. */
+/** "Sun, Nov 1, 7:42 PM" in this browser's time zone, with the year when it isn't this one. */
 internal fun whenText(iso: String): String {
     val d = Date(iso)
     if (d.getTime().isNaN()) return iso
     return d.toLocaleString("en-US", dateLocaleOptions {
         weekday = "short"; day = "numeric"; month = "short"; hour = "numeric"; minute = "2-digit"
+        if (d.getFullYear() != Date().getFullYear()) year = "numeric"
     })
 }
 
 @Composable
 private fun Banners(note: String?, error: String?, clearNote: () -> Unit, clearError: () -> Unit) {
-    LaunchedEffect(note) { if (note != null) { delay(3000); clearNote() } }
+    LoadEffect(note) { if (note != null) { delay(3000); clearNote() } }
     note?.let { Div(attrs = { classes("banner") }) { Text(it) } }
     error?.let { msg ->
         Div(attrs = { classes("banner", "error", "row") }) {
@@ -49,8 +48,8 @@ private val kindLabels = mapOf(
 
 @Composable
 fun InboxScreen(model: InboxModel, router: Router) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { model.load() }
+    val scope = rememberScreenScope()
+    LoadEffect(Unit) { model.load() }
     val notices = model.notices
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
@@ -105,8 +104,8 @@ fun InboxScreen(model: InboxModel, router: Router) {
 
 @Composable
 fun ProposalsScreen(model: ProposalsModel, router: Router) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { model.load() }
+    val scope = rememberScreenScope()
+    LoadEffect(Unit) { model.load() }
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
             H1 { Text("Proposals") }
@@ -133,7 +132,7 @@ fun ProposalsScreen(model: ProposalsModel, router: Router) {
 
 @Composable
 private fun ProposalCard(model: ProposalsModel, p: ProposalView, highlighted: Boolean) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     Div(attrs = { classes("card", "stack", "proposal"); if (highlighted) classes("highlight") }) {
         Div(attrs = { classes("row") }) {
             Div(attrs = { classes("grow") }) {
@@ -183,8 +182,8 @@ private fun ChangeLines(changes: List<String>) {
 
 @Composable
 fun HistoryScreen(model: HistoryModel) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { model.load() }
+    val scope = rememberScreenScope()
+    LoadEffect(Unit) { model.load() }
     Div(attrs = { classes("page-head") }) {
         Div(attrs = { classes("grow") }) {
             H1 { Text("History") }

@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +50,7 @@ import io.github.wellnoted.batchwise.data.HttpTransport
 import io.github.wellnoted.batchwise.data.Pairing
 import io.github.wellnoted.batchwise.data.PairingLink
 import io.github.wellnoted.batchwise.data.SyncClient
+import io.github.wellnoted.batchwise.data.SyncToken
 import io.github.wellnoted.batchwise.data.SyncWorker
 import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +137,7 @@ fun BrowserSignInDialog(link: BrowserLink, onDone: () -> Unit) {
         val me = ThisPhone.personId(store, household)
         BrowserSignInInfo(
             store.meta(SyncClient.META_URL)?.takeIf { it.isNotBlank() },
-            store.meta(SyncClient.META_TOKEN)?.takeIf { it.isNotBlank() },
+            SyncToken.get(store),
             ThisPhone.firstPeople(household?.people.orEmpty().filter { it.kind == PersonKind.MEMBER }, me),
             me,
         )
@@ -224,21 +228,54 @@ private fun ProfileOption(selected: Boolean, enabled: Boolean, label: String, on
     }
 }
 
-/** Confirms joining a household's server, then redeems the code. */
+/** What came of a [JoinServerDialog]. */
+enum class Joined { NOTHING, HOUSEHOLD, LIST }
+
+private class JoinInfo(
+    /** The code is from the server this phone's household is already on. */
+    val own: Boolean,
+    val connected: Boolean,
+    /** Nothing on this phone yet: joining sets it up, so there's nothing to choose. */
+    val fresh: Boolean,
+)
+
+/**
+ * Confirms joining a household's server, then redeems the code. A phone that has a household already can take
+ * only the other one's shopping list, which is what it offers first when the phone has a server or [listOnly]
+ * says that's what was asked for, or change over to it.
+ */
 @Composable
-fun JoinServerDialog(link: PairingLink, onDone: (joined: Boolean) -> Unit) {
+fun JoinServerDialog(link: PairingLink, listOnly: Boolean = false, onDone: (Joined) -> Unit) {
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val info by rememberQuery { JoinInfo(syncConfigured() && store.meta(SyncClient.META_URL)?.trimEnd('/') == link.serverUrl, syncConfigured(), store.isEmpty()) }
+    val i = info ?: return
+    var choice by remember { mutableStateOf<Joined?>(null) }
+    val choose = !i.own && !i.fresh
+    val picked = if (!choose) Joined.HOUSEHOLD else choice ?: if (listOnly || i.connected) Joined.LIST else Joined.HOUSEHOLD
+    val name = link.serverName ?: "this server"
+    var called by remember { mutableStateOf(link.serverName?.takeUnless { it.equals("BatchWise", ignoreCase = true) }.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
-        onDismissRequest = { if (!busy) onDone(false) },
-        title = { Text("Join ${link.serverName ?: "this server"}?") },
+        onDismissRequest = { if (!busy) onDone(Joined.NOTHING) },
+        title = { Text("Join $name?") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("This phone will sync its plans, recipes and lists with ${link.serverUrl}.")
-                if (c.syncConfigured()) Text("It replaces the server this phone is connected to now.", color = MaterialTheme.colorScheme.tertiary)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (choose) {
+                    Column(Modifier.selectableGroup()) {
+                        ProfileOption(picked == Joined.LIST, !busy, "Add its shopping list here") { choice = Joined.LIST }
+                        ProfileOption(picked == Joined.HOUSEHOLD, !busy, "Make it this phone's household") { choice = Joined.HOUSEHOLD }
+                    }
+                }
+                if (picked == Joined.LIST) {
+                    Text("You can switch to its list in the Shopping tab. This phone's own recipes, plans, kitchen and list stay as they are.")
+                    OutlinedTextField(called, { called = it }, label = { Text("Call it") }, placeholder = { Text("e.g. Mom's house") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                } else {
+                    Text(if (i.own) "This phone's household is already on this server. Joining again renews its access." else "This phone will sync its plans, recipes and lists with ${link.serverUrl}.")
+                    if (i.connected && !i.own) Text("It replaces the server this phone is connected to now.", color = MaterialTheme.colorScheme.tertiary)
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
@@ -246,24 +283,29 @@ fun JoinServerDialog(link: PairingLink, onDone: (joined: Boolean) -> Unit) {
             TextButton(enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
+                    val device = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                     val result = withContext(Dispatchers.IO) {
-                        runCatching { Pairing.redeem(c.store, link, "${Build.MANUFACTURER} ${Build.MODEL}".trim()) }
+                        runCatching {
+                            if (picked == Joined.LIST) c.others.join(link, device, called).also { ShownList.set(c.store, it.id) }.name
+                            else Pairing.redeem(c.store, link, device).also { c.others.on(link.serverUrl)?.let { other -> c.others.sync(other); c.others.leave(other.id) } }.serverName
+                        }
                     }
                     busy = false
                     result.onSuccess {
                         SyncWorker.schedulePeriodic(context)
                         SyncWorker.now(context)
-                        context.toast("Joined ${it.serverName}. Syncing now.")
-                        onDone(true)
+                        context.toast(if (picked == Joined.LIST) "Added $it's list. It's in the Shopping tab." else "Joined $it. Syncing now.")
+                        onDone(picked)
                     }.onFailure { e ->
                         error = when {
                             e.message?.contains("HTTP 4") == true -> "That code has expired or was already used. Ask for a new one."
+                            e is SyncToken.NotSaved -> e.message
                             else -> "Couldn't reach the server: ${e.message}"
                         }
                     }
                 }
-            }) { Text(if (busy) "Joining…" else "Join") }
+            }) { Text(if (busy) "Joining…" else if (picked == Joined.LIST) "Add list" else "Join") }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = { onDone(false) }) { Text("Cancel") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = { onDone(Joined.NOTHING) }) { Text("Cancel") } },
     )
 }

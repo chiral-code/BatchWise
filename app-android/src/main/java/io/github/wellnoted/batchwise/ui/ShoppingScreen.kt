@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +75,7 @@ import io.github.wellnoted.batchwise.core.shopping.Product
 import io.github.wellnoted.batchwise.core.state.Change
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
+import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.Money
 import io.github.wellnoted.batchwise.data.RangeList
@@ -117,7 +119,37 @@ private class Built(val full: RangeList, val shown: RangeList, val checked: Set<
 }
 
 /**
- * The shopping list for a date range, in two stages: an overview of the planned recipes
+ * The Shopping tab: a household's list or the person's own, whichever was picked last. Someone who belongs to
+ * several households switches between their lists here.
+ */
+@Composable
+fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: () -> Unit = {}, onReview: () -> Unit = {}) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val others by c.others.all.collectAsState()
+    val start by rememberQuery { ShownList.get(store) to ListSource.mainName(store) }
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    val (saved, mainName) = start ?: return ScreenScaffold("Shopping list", inbox = true) { Loading(Modifier.padding(it)) }
+    // A household taken off the phone leaves the phone's own.
+    val shown = (picked ?: saved).takeIf { id -> id == ShownList.MINE || others.any { it.id == id } } ?: ShownList.MAIN
+    fun show(id: String) { picked = id; scope.launch(Dispatchers.IO) { ShownList.set(c.store, id) } }
+    val switcher = @Composable { ListSwitcher(shown, mainName, others, ::show) { adding = true } }
+
+    androidx.compose.runtime.key(shown) {
+        if (shown == ShownList.MINE) MyListScreen(switcher)
+        else {
+            val other = others.firstOrNull { it.id == shown }
+            val source = remember(other, mainName) { if (other == null) ListSource.main(c, mainName) else ListSource.of(c, other) }
+            HouseholdListScreen(source, switcher, onAddPrices, onProposals, onReview)
+        }
+    }
+    // The dialog says which one was joined last, and that's the one to show.
+    if (adding) AddHouseholdDialog(onDismiss = { adding = false }, onJoined = { picked = null })
+}
+
+/**
+ * A household's shopping list for a date range, in two stages: an overview of the planned recipes
  * (tap to choose which ones to shop for), then the ingredients grouped by aisle.
  * [onAddPrices] opens the assistant with the camera to read a store's receipt;
  * [onProposals] shows changes (such as those prices) waiting for approval;
@@ -125,7 +157,10 @@ private class Built(val full: RangeList, val shown: RangeList, val checked: Set<
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: () -> Unit = {}, onReview: () -> Unit = {}) {
+private fun HouseholdListScreen(
+    src: ListSource, switcher: @Composable () -> Unit,
+    onAddPrices: (storeName: String) -> Unit, onProposals: () -> Unit, onReview: () -> Unit,
+) {
     val c = appContainer()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -137,39 +172,47 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     var mapping by remember { mutableStateOf<ListItem?>(null) }
     var routing by remember { mutableStateOf<ListItem?>(null) }
     var aisle by remember { mutableStateOf<ListItem?>(null) }
-    val pending by rememberQuery { io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) }
+    val pending by rememberListQuery(src) { if (isMain) io.github.wellnoted.batchwise.data.SyncClient.pendingCount(store) else 0 }
     var cart by remember { mutableStateOf<CartResult?>(null) }
     var menu by remember { mutableStateOf(false) }
     var cartMenu by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<String?>(null) }
     var units by remember { mutableStateOf(WeightUnits.GRAMS) }
-    val fmt: (Quantity) -> String = { Measures.amount(it, units) }
+    val need: (ListItem) -> String? = { i -> i.needed?.let { Measures.buying(it, i.neededGrams, units) } }
     var puttingAway by remember { mutableStateOf<List<ListItem>?>(null) }
-    val tripId by rememberQuery { store.myScope().tripId }
+    val tripId by rememberListQuery(src) { store.myScope().tripId }
+    val syncNow = keepCurrent(src, if (listOpen) 5_000 else 20_000)
+    var renaming by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
     val rangeKey = RangeList.listKey(fromText, toText, tripId)
-    var selected by remember(rangeKey) { mutableStateOf(ShoppingSelection.get(rangeKey)) }
-    fun select(ids: Set<String>) { selected = ids; ShoppingSelection.set(rangeKey, ids) }
+    val selectionKey = "${src.id} $rangeKey"
+    var selected by remember(selectionKey) { mutableStateOf(ShoppingSelection.get(selectionKey)) }
+    fun select(ids: Set<String>) { selected = ids; ShoppingSelection.set(selectionKey, ids) }
 
     fun check(l: RangeList, i: ListItem, on: Boolean) = scope.launch {
         val undo = withContext(Dispatchers.IO) {
-            c.store.setChecked(l.key, i.key, on)
-            // A one-off hand-added item is done once bought; kept regulars stay.
-            if (on) Extras.bought(c.store, i) else null
+            // A one-off hand-added item is done once bought; kept regulars stay. A line that goes altogether needs no check.
+            if (!on || !Extras.goesOnceBought(src.store, i)) src.store.setChecked(l.key, i.key, on)
+            if (on) Extras.bought(src.store, i) else null
         }
-        if (undo != null) UndoBus.offer("Bought ${i.name}", undo)
+        syncNow()
+        if (undo != null) src.offerUndo("Bought ${i.name}", undo)
     }
     fun removeExtras(i: ListItem) = scope.launch {
-        val undo = withContext(Dispatchers.IO) { Extras.remove(c.store, Extras.idsOf(i)) }
-        UndoBus.offer("Removed ${i.name}", undo)
+        val undo = withContext(Dispatchers.IO) { Extras.remove(src.store, Extras.idsOf(i)) }
+        syncNow()
+        src.offerUndo("Removed ${i.name}", undo)
     }
 
-    val built by rememberQuery(fromText, toText, selected) {
-        val full = RangeList.build(store, catalog, fromText, toText)
+    // Off, meals already past and batches bought before stay off the list.
+    var everything by rememberSaveable(rangeKey) { mutableStateOf(false) }
+    val built by rememberListQuery(src, fromText, toText, selected, everything) {
+        val full = RangeList.build(store, catalog, fromText, toText, everything = everything)
         // A recipe taken off the plan drops out of the selection.
         val ids = selected.filter { id -> full.recipes.any { it.id == id } }.toSet()
-        val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids)
-        units = WeightUnits.of(store)
+        val shown = if (ids.isEmpty()) full else RangeList.build(store, catalog, fromText, toText, ids, everything = everything)
+        units = WeightUnits.of(c.store)
         Built(full, shown, store.checkedItems(full.key), store.checkedItems(RangeList.putAwayKey(full.key)))
     }
     val from = LocalDate.parse(fromText)
@@ -179,7 +222,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         val l = built?.shown ?: return
         val send = Intent(Intent.ACTION_SEND).setType(if (markdown) "text/markdown" else "text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Shopping list ${l.from} to ${l.to}")
-            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, fmt))
+            .putExtra(Intent.EXTRA_TEXT, l.asText(markdown, need))
         context.startActivity(Intent.createChooser(send, "Share shopping list"))
     }
 
@@ -196,10 +239,10 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         val l = built?.shown ?: return
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                val client = KrogerClient.configured(c.store)
+                val client = KrogerClient.configured(src.store)
                     ?: return@withContext CartResult(emptyList(), 0, emptyList(), emptyList(), emptyList(), listOf("Connect a BatchWise server first (Settings > Server sync). Kroger carts are filled through it."), "Kroger cart")
                 val items = l.list.items.filter { CartRouting.routeFor(it.storeId, l.household) == CartRoute.KROGER_API }
-                val r = client.send(items, l.key, c.store.cartPush("kroger", l.key), c.store::setCartPush)
+                val r = client.send(items, l.key, src.store.cartPush("kroger", l.key), src.store::setCartPush)
                 when (r.status) {
                     KrogerSendStatus.ADDED -> CartResult(emptyList(), 0, r.lines, r.unmapped, r.alreadyOver, listOf("Added to your Kroger cart.") + r.notes, "Kroger cart")
                     KrogerSendStatus.NOTHING_NEW -> CartResult(emptyList(), 0, emptyList(), r.unmapped, r.alreadyOver, r.notes, "Kroger cart")
@@ -213,7 +256,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
 
     fun connectKroger() {
         scope.launch {
-            val url = withContext(Dispatchers.IO) { runCatching { KrogerClient.configured(c.store)?.authorizeUrl() } }
+            val url = withContext(Dispatchers.IO) { runCatching { KrogerClient.configured(src.store)?.authorizeUrl() } }
             url.onSuccess { u -> if (u != null) { cart = null; open(u) } else context.toast("Connect a BatchWise server first") }
                 .onFailure { context.toast(it.message ?: "Couldn't start the Kroger sign-in") }
         }
@@ -226,12 +269,12 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                 val provider = WalmartLinkCart()
                 val items = l.list.items.filter { it.storeId == provider.id && !it.pantryCheck }
                 val (wanted, unmapped) = provider.linesFor(items)
-                val previous = c.store.cartPush(provider.id, l.key)
+                val previous = src.store.cartPush(provider.id, l.key)
                 val (toSend, alreadyOver) = CartPushes.delta(wanted, previous)
                 when (val h = provider.handoff(toSend, unmapped)) {
                     is CartHandoff.OpenUrls -> {
                         val now = Instant.now().toString()
-                        c.store.setCartPush((previous ?: CartPush(provider.id, l.key, now, emptyMap())).plus(h.lines, now))
+                        src.store.setCartPush((previous ?: CartPush(provider.id, l.key, now, emptyMap())).plus(h.lines, now))
                         CartResult(h.urls, 0, h.lines, h.unmapped, alreadyOver, h.notes)
                     }
                     is CartHandoff.Unsupported -> CartResult(emptyList(), 0, emptyList(), unmapped, alreadyOver, listOf(h.reason))
@@ -247,6 +290,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
     if (!listOpen) {
         ScreenScaffold("Shopping list", inbox = true) { pad ->
             Column(Modifier.fillMaxSize().padding(pad)) {
+                switcher()
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { fromText = from.minusWeeks(1).toString(); toText = to.minusWeeks(1).toString() }) {
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous week")
@@ -258,7 +302,15 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                     IconButton(onClick = { fromText = from.plusWeeks(1).toString(); toText = to.plusWeeks(1).toString() }) {
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next week")
                     }
+                    if (!src.isMain) IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Outlined.MoreVert, "More for ${src.name}")
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Rename list") }, onClick = { menu = false; renaming = true })
+                            DropdownMenuItem(text = { Text("Remove from this phone") }, onClick = { menu = false; leaving = true })
+                        }
+                    }
                 }
+                ListFreshness(src)
                 val b = built ?: return@Column Loading()
                 val full = b.full
                 AddItemRow { adding = it }
@@ -323,7 +375,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    planNote(full)?.let { note -> item { QuietNote(note, onReview.takeIf { full.needsLinks.isNotEmpty() }) } }
+                    planNote(full)?.let { note -> item { QuietNote(note, onReview.takeIf { src.isMain && full.needsLinks.isNotEmpty() }) } }
                 }
             }
         }
@@ -369,6 +421,10 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
             if (b == null || l == null) return@ScreenScaffold Loading(Modifier.padding(pad))
             val checked = b.checked
             LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
+                if (!src.isMain) item(key = "whose") {
+                    Text("Shopping list for ${src.name}", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.titleSmall)
+                    ListFreshness(src)
+                }
                 item { AddItemRow { adding = it } }
                 val away = b.toPutAway()
                 if (away.isNotEmpty()) item(key = "put-away") {
@@ -376,6 +432,9 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                         Text("${away.size} bought", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         androidx.compose.material3.FilledTonalButton(onClick = { puttingAway = away }) { Text("Put away") }
                     }
+                }
+                if (b.full.leftOut > 0 || b.full.after > 0 || everything) item(key = "meals-bought-for") {
+                    MealsBoughtFor(b.full, everything) { everything = it }
                 }
                 l.selected?.let { ids ->
                     item {
@@ -396,7 +455,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                                     (if (stale > 0) " · $stale over ${io.github.wellnoted.batchwise.data.Prices.STALE_DAYS} days old" else "") else "",
                                 Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text(
+                            if (src.isMain) Text(
                                 "Add prices", Modifier.clickable { onAddPrices(store) }.padding(8.dp),
                                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
                             )
@@ -408,7 +467,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                             AisleCard(section) {
                                 items.forEach { i ->
                                     ItemRow(
-                                        i, i.needed?.let { fmt(RangeList.buyable(it)) }.orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
+                                        i, need(i).orEmpty(), l.pack(i), i.key in checked, l.storeName(i.storeId),
                                         onCheck = { on -> check(l, i, on) },
                                         onMap = { mapping = i }, onRoute = { routing = i }, onRemove = { removeExtras(i) }, onAisle = { aisle = i },
                                     )
@@ -438,23 +497,33 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                 if (l.list.coveredByInventory.isNotEmpty()) item {
                     Text("Already in the kitchen: " + l.list.coveredByInventory.joinToString(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
                 }
-                planNote(b.full)?.let { note -> item { QuietNote(note, onReview.takeIf { b.full.needsLinks.isNotEmpty() }) } }
+                planNote(b.full)?.let { note -> item { QuietNote(note, onReview.takeIf { src.isMain && b.full.needsLinks.isNotEmpty() }) } }
             }
         }
     }
 
+    if (renaming) RenameListDialog(src.name, onDismiss = { renaming = false }) { name ->
+        renaming = false
+        scope.launch(Dispatchers.IO) { c.others.rename(src.id, name) }
+    }
+    if (leaving) LeaveListDialog(src.name, onDismiss = { leaving = false }) {
+        leaving = false
+        c.background.launch { c.others.leave(src.id) }
+    }
+
     puttingAway?.let { items ->
-        PutAwayDialog(items, fmt, onDismiss = { puttingAway = null }) { chosen ->
+        PutAwayDialog(items, need, onDismiss = { puttingAway = null }) { chosen ->
             puttingAway = null
             val listKey = built?.full?.key ?: return@PutAwayDialog
             scope.launch {
                 val id = withContext(Dispatchers.IO) {
                     // Everything offered counts as dealt with, put away or not, so it isn't offered again.
-                    items.forEach { c.store.setChecked(RangeList.putAwayKey(listKey), it.key, true) }
+                    src.store.setChecked(RangeList.putAwayKey(listKey), items.map { it.key }, true)
                     if (chosen.isEmpty()) null
-                    else c.store.commit("Put away ${chosen.size} things", Kitchen.putAwayChanges(c.store, c.catalog, chosen, Dates.today().toString()))
+                    else src.store.commit("Put away ${chosen.size} things", Kitchen.putAwayChanges(src.store, src.catalog, chosen, Dates.today().toString()))
                 }
-                if (id != null) UndoBus.offer("Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}", id)
+                syncNow()
+                if (id != null) src.offerUndo("Put away ${chosen.size} thing${if (chosen.size == 1) "" else "s"}", id)
             }
         }
     }
@@ -473,7 +542,7 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                 TextButton(onClick = {
                     confirmReset = false
                     val key = rangeKey
-                    scope.launch(Dispatchers.IO) { listOf("walmart", "kroger").forEach { c.store.resetCartPush(it, key) } }
+                    scope.launch(Dispatchers.IO) { listOf("walmart", "kroger").forEach { src.store.resetCartPush(it, key) } }
                     context.toast("Sent items reset. The next send adds everything again.")
                 }) { Text("Reset") }
             },
@@ -505,8 +574,8 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         MapProductDialog(item, storeName, onDismiss = { mapping = null }) { product ->
             mapping = null
             scope.launch {
-                val id = withContext(Dispatchers.IO) { c.store.commit("Map ${item.name} to ${product.name} at $storeName", listOf(Change.UpsertProduct(product))) }
-                UndoBus.offer("Mapped ${item.name} at $storeName", id)
+                val id = withContext(Dispatchers.IO) { src.store.commit("Map ${item.name} to ${product.name} at $storeName", listOf(Change.UpsertProduct(product))) }
+                src.offerUndo("Mapped ${item.name} at $storeName", id)
             }
         }
     }
@@ -519,21 +588,21 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                 routing = null
                 scope.launch {
                     val id = withContext(Dispatchers.IO) {
-                        if (note == null) c.store.commit("Buy ${item.name} again", listOf(Change.DeleteProduct(item.foodId!!, Stores.HOME)))
-                        else c.store.commit("Have ${item.name} at home: $note", listOf(Change.UpsertProduct(Product(item.foodId!!, Stores.HOME, note, Quantity(1.0, MeasureUnit.ITEM)))))
+                        if (note == null) src.store.commit("Buy ${item.name} again", listOf(Change.DeleteProduct(item.foodId!!, Stores.HOME)))
+                        else src.store.commit("Have ${item.name} at home: $note", listOf(Change.UpsertProduct(Product(item.foodId!!, Stores.HOME, note, Quantity(1.0, MeasureUnit.ITEM)))))
                     }
-                    UndoBus.offer(if (note == null) "${item.name} is back on the list" else "${item.name} comes from home", id)
+                    src.offerUndo(if (note == null) "${item.name} is back on the list" else "${item.name} comes from home", id)
                 }
             },
         ) { storeId, newName ->
             routing = null
             scope.launch {
                 val id = withContext(Dispatchers.IO) {
-                    val target = newName?.let { Stores.add(c.store, it) } ?: storeId ?: default
+                    val target = newName?.let { Stores.add(src.store, it) } ?: storeId ?: default
                     val label = newName ?: listNow?.storeName(target) ?: target
-                    c.store.commit("Buy ${item.name} at $label", listOf(Change.RouteFood(item.foodId!!, target.takeIf { it != default })))
+                    src.store.commit("Buy ${item.name} at $label", listOf(Change.RouteFood(item.foodId!!, target.takeIf { it != default })))
                 }
-                UndoBus.offer("Moved ${item.name}", id)
+                src.offerUndo("Moved ${item.name}", id)
             }
         }
     }
@@ -545,11 +614,11 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
                 val r = withContext(Dispatchers.IO) {
                     runCatching {
                         // Same id: a household copy of a USDA food wins everywhere, so this fixes every list, not just this one.
-                        val food = c.catalog.food(item.foodId!!) ?: error("no food ${item.foodId}")
-                        c.store.commit("Move ${food.name} to $section", listOf(Change.UpsertFood(food.copy(storeSection = section))))
+                        val food = src.catalog.food(item.foodId!!) ?: error("no food ${item.foodId}")
+                        src.store.commit("Move ${food.name} to $section", listOf(Change.UpsertFood(food.copy(storeSection = section))))
                     }
                 }
-                r.onSuccess { UndoBus.offer("Moved ${item.name} to $section", it) }.onFailure { context.toast(it.message ?: "Couldn't move it") }
+                r.onSuccess { src.offerUndo("Moved ${item.name} to $section", it) }.onFailure { context.toast(it.message ?: "Couldn't move it") }
             }
         }
     }
@@ -558,8 +627,9 @@ fun ShoppingScreen(onAddPrices: (storeName: String) -> Unit = {}, onProposals: (
         AddItemDialog(name, storesForExtras(listNow?.stores.orEmpty()), units, onDismiss = { adding = null }) { item ->
             adding = null
             scope.launch {
-                val r = withContext(Dispatchers.IO) { runCatching { Extras.add(c.store, c.catalog, listOf(item)) } }
-                r.onSuccess { (added, undo) -> UndoBus.offer("Added ${added.first().name}" + if (added.first().foodId != null) " (merged with recipe needs)" else "", undo) }
+                val r = withContext(Dispatchers.IO) { runCatching { Extras.add(src.store, src.catalog, listOf(item)) } }
+                syncNow()
+                r.onSuccess { (added, undo) -> src.offerUndo("Added ${added.first().name}" + if (added.first().foodId != null) " (merged with recipe needs)" else "", undo) }
                     .onFailure { context.toast(it.message ?: "Couldn't add it") }
             }
         }
@@ -692,7 +762,8 @@ private fun ItemRow(
             )
             detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             // What's in the kitchen that didn't cover it: "1 opened at home", "running low at home".
-            i.atHome.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
+            // A regular that's low says the same in its own note, so it's left to that.
+            (i.atHome - i.notes.toSet()).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
             i.notes.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
         if (((onMap != null || onRoute != null) && i.foodId != null) || (onRemove != null && handAdded)) {
@@ -718,7 +789,7 @@ internal fun MapProductDialog(item: ListItem, storeName: String, onDismiss: () -
     val kroger = item.storeId == "kroger"
     var link by remember { mutableStateOf(item.product?.sku ?: "") }
     var name by remember { mutableStateOf(item.product?.name ?: item.name) }
-    var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { io.github.wellnoted.batchwise.core.scaling.AmountFormat.decimal(it) } ?: "") }
+    var amount by remember { mutableStateOf(item.product?.packageQuantity?.amount?.let { AmountFormat.decimal(it) } ?: "") }
     var price by remember { mutableStateOf(item.product?.priceCents?.let { Money.format(it).removePrefix("$") } ?: "") }
     var unit by remember { mutableStateOf(item.product?.packageQuantity?.unit ?: item.needed?.unit ?: MeasureUnit.OZ) }
     var unitMenu by remember { mutableStateOf(false) }
@@ -847,7 +918,7 @@ internal fun BuyAtDialog(
 
 /** After shopping: what was bought goes into the kitchen, each where it usually goes. Tapping a line leaves out what isn't food or isn't staying. */
 @Composable
-private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
+private fun PutAwayDialog(items: List<ListItem>, need: (ListItem) -> String?, onDismiss: () -> Unit, onPut: (List<ListItem>) -> Unit) {
     var keep by remember(items) { mutableStateOf(items.map { it.key }.toSet()) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -862,7 +933,7 @@ private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDi
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // What the list asked for reads better than "1" of a pack.
-                        Text(listOfNotNull((i.needed ?: Purchases.fromListItem(i).quantity)?.let { fmt(RangeList.buyable(it)) }, i.name).joinToString(" "), Modifier.weight(1f))
+                        Text(listOfNotNull(need(i) ?: Purchases.fromListItem(i).quantity?.let(AmountFormat::format), i.name).joinToString(" "), Modifier.weight(1f))
                         PickedTick(on)
                     }
                 }
@@ -871,4 +942,19 @@ private fun PutAwayDialog(items: List<ListItem>, fmt: (Quantity) -> String, onDi
         confirmButton = { TextButton(onClick = { onPut(items.filter { it.key in keep }) }) { Text("Put away") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
     )
+}
+
+/** Which meals the list buys for when that isn't simply the ones on its dates, and the switch to buy for all of them. */
+@Composable
+private fun MealsBoughtFor(l: RangeList, everything: Boolean, onEverything: (Boolean) -> Unit) {
+    fun meals(n: Int) = "$n meal${if (n == 1) "" else "s"}"
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            if (everything) Text("Includes meals already past or bought for before.", style = MaterialTheme.typography.bodySmall, color = muted)
+            else if (l.leftOut > 0) Text("Left out: ${meals(l.leftOut)} already past or bought for before.", style = MaterialTheme.typography.bodySmall, color = muted)
+            if (l.after > 0) Text("Includes ${meals(l.after)} after ${Dates.day(LocalDate.parse(l.to))}, from batches cooked by then.", style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+        if (everything || l.leftOut > 0) TextButton(onClick = { onEverything(!everything) }) { Text(if (everything) "Leave out" else "Include") }
+    }
 }

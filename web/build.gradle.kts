@@ -10,7 +10,7 @@ plugins {
 // browser loads them as they are: no Node, npm or bundler in the build. Node only runs the tests (jsNodeTest),
 // and the Kotlin Gradle plugin downloads it the first time.
 kotlin {
-    js(IR) {
+    js {
         outputModuleName.set("batchwise-web")
         nodejs()
         binaries.executable()
@@ -34,7 +34,7 @@ kotlin {
 }
 
 /** The app as the server serves it: compiled modules, the page, styles and icons, each with a gzip copy. */
-val webApp by tasks.registering(Sync::class) {
+val webApp = tasks.register<Sync>("webApp") {
     val link = tasks.named<org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink>("compileProductionExecutableKotlinJs")
     from(link.flatMap { it.destinationDirectory }) { include("*.mjs") }
     from("src/webapp")

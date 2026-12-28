@@ -109,9 +109,8 @@ need Android changes. Avatars are synced (section 12).
   - a "check the pantry first" flag
   - "Buy at…" another store, "the usual store", or "have at home, don't buy"
     (`route_food`)
-- **Check-offs** are kept per browser and per date range, as decided (section 11):
-  `localStorage`, falling back to memory in a private window. The screen says so.
-  Sharing them is the separate household-list work in section 12.
+- **Check-offs** are the household's, per date range: a phone and a browser show
+  the same ones (see [SYNC.md](SYNC.md#shopping-list-check-offs)).
 - **Put away N checked** puts the checked lines into the kitchen in one change and
   unchecks them. **Add an item** (extras) and ✕ to take one off. **As text** to copy.
 - **Walmart cart:** links that add only what wasn't sent for these days already.
@@ -270,10 +269,9 @@ Points where the code differs from the brief, or that drive the design:
 - **The data is big.** `library.json` is 32 MB on the PC and `audit.jsonl`
   22 MB. A browser that downloads the whole snapshot on every page load would be
   slow to start. Reads should be per screen.
-- **Some phone state never syncs.** Shopping-list check-offs, favourites,
+- **Some phone state never syncs.** Favourites,
   avatars, cart-push progress, appearance and the review queue live only on each
-  phone (`Store.kt`: `setChecked`, `setFavorite`, `setAvatar`, `meta`).
-  The web app can't see a phone's check-offs. See the gaps below.
+  phone (`Store.kt`: `setFavorite`, `setAvatar`, `meta`).
 - **Device tokens are `admin` and `all=direct`.** `POST /api/pair` redeems a
   one-time code for one. A device token can approve proposals, undo, sync and
   revoke devices, including itself (`DELETE /api/devices/{id}`).
@@ -322,7 +320,7 @@ adds.
 | **What can I cook** | `GET /api/cookable` | none |
 | **Inbox** (things needing attention) | `GET /api/decisions`, `/api/processes/attention`, `/api/inventory/expiring`, `/api/proposals?status=pending`, pending matches | **`GET /api/inbox`**: one list in the phone's order (`data/Inbox.kt` builds it on the phone) |
 | **Batches** (in progress, batch detail, name this) | `GET/POST /api/processes…` | none |
-| **Shopping** (by store and section, extras, mark bought, stores, categories) | `GET /api/shopping-list`, `/api/lists/extras`; push `UpsertStore`, `SetDefaultStore`, `RouteFood`, `SetItemCategory`, `UpsertStoreCategory`, … | **Check-offs**: phone-only today. Phase 5 keeps them per browser (`localStorage`) and says so on screen. Sharing them would mean a new synced record and an Android change, so it's out of scope here. |
+| **Shopping** (by store and section, extras, mark bought, stores, categories) | `GET /api/shopping-list`, `/api/lists/extras`; push `UpsertStore`, `SetDefaultStore`, `RouteFood`, `SetItemCategory`, `UpsertStoreCategory`, … | **Check-offs**: `POST /api/lists/checks`, shared with the phones |
 | Walmart cart links / Kroger cart | `GET /api/carts/walmart`, `/api/kroger/*` | none |
 | **Products** (map foods to store products, prices) | `GET /api/products/search`, `/api/foods/unmapped`; push `UpsertProduct`, `DeleteProduct` | none |
 | **Proposals** (approve, reject, reopen) | `GET /api/proposals`, `/approve`, `/reject`, `/reopen` | none |
@@ -607,7 +605,7 @@ for you to try it.
 4. **Kitchen.** Areas, items, levels, use-by, freeze/thaw, photos (upload
    too), purchases, what can I cook, batches in progress. *Try:* put away a
    shop and see counts change on the phone.
-5. **Shopping.** List by store and section, extras, check-offs (per browser),
+5. **Shopping.** List by store and section, extras, check-offs,
    stores and categories, products and prices, Walmart links, Kroger cart.
 6. **Proposals and history.** Approve, reject, reopen, undo, with the change
    details. An Inbox view with a badge in the rail. *Try:* let an agent propose
@@ -679,15 +677,13 @@ accounts yet:
   local picks onto their people (after a sync, so each person is saved from the
   household as it is). The browser shows `Avatars.of` everywhere and offers the
   picker in the person dialog, for household and profile sessions alike.
-- **Shopping lists.** The household list is the one that's shared: check-offs
-  become synced records (`set_list_check` keyed by list and item) instead of
-  `Store.setChecked`'s phone-only rows. A **private list** is the same shape
-  with an `ownerPersonId`: extras and check-offs with an owner only show for
-  that person's sessions. Server routes take an optional `list=household|mine`.
-- **Order of work.** The Android changes (pushing check-offs and favourites,
-  and showing private lists) go in separate sessions with their own
-  branches. The web app shows each feature once its server side exists. Until
-  then, check-offs are kept per browser and say so on screen. Accounts with
+- **Shopping lists.** Done: check-offs are synced records (`set_list_check`,
+  keyed by list and item). A person's own list is kept on their phone and isn't
+  shown in the browser. A browser shows the list of the household it's signed
+  in to.
+- **Order of work.** The Android changes for favourites go in a separate session
+  with its own branch. The web app shows each feature once its server side
+  exists. Accounts with
   their own sign-in, and members without profiles, are prepared for (the
   `personId` on sessions, profile-scoped routes) but not built here.
 

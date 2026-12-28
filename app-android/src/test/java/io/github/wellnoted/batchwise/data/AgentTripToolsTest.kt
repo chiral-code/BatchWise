@@ -54,7 +54,7 @@ class AgentTripToolsTest {
         // A trip's meals are its party's; a meal can't mix someone away with people at home.
         val mixed = tools.execute("set_meal", obj("""{"date":"$day","occasion":"lunch","recipe_id":"bowl","people":["a","b"]}"""))
         assertTrue(mixed.isError, "can't mix")
-        assertTrue(mixed.result.toString().contains("travelling"), mixed.result.toString())
+        assertTrue(mixed.result.toString().contains("traveling"), mixed.result.toString())
         val meal = tools.execute("set_meal", obj("""{"date":"$day","occasion":"lunch","recipe_id":"bowl","people":["a","guest-a"]}"""))
         assertFalse(meal.isError, meal.result.toString())
 
@@ -62,7 +62,7 @@ class AgentTripToolsTest {
         assertEquals(listOf("dinner"), plan("""{"from":"$day","trip":"home"}"""), "the household's plan")
         assertEquals(listOf("lunch"), plan("""{"from":"$day","trip":"$trip"}"""))
         ThisPhone.set(store, "a")
-        assertEquals(listOf("lunch"), plan("""{"from":"$day"}"""), "left out: the person using this phone, who is travelling")
+        assertEquals(listOf("lunch"), plan("""{"from":"$day"}"""), "left out: the person using this phone, who is traveling")
         assertTrue(tools.execute("get_plan", obj("""{"from":"$day","trip":"nope"}""")).isError)
 
         // Hand-added items belong to a list.

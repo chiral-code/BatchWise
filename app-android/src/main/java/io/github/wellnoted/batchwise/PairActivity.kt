@@ -9,6 +9,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import io.github.wellnoted.batchwise.data.Pairing
 import io.github.wellnoted.batchwise.ui.JoinServerDialog
+import io.github.wellnoted.batchwise.ui.Joined
 import io.github.wellnoted.batchwise.ui.theme.BatchWiseTheme
 import io.github.wellnoted.batchwise.ui.toast
 
@@ -26,7 +27,7 @@ class PairActivity : ComponentActivity() {
             BatchWiseTheme {
                 Surface(Modifier.fillMaxSize()) {
                     JoinServerDialog(link) { joined ->
-                        if (joined) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                        if (joined != Joined.NOTHING) startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
                         finish()
                     }
                 }

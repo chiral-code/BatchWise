@@ -2,14 +2,13 @@ package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.IsoDates
+import kotlin.math.roundToInt
 import kotlinx.browser.document
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,9 +28,9 @@ import org.jetbrains.compose.web.dom.Select
 import org.jetbrains.compose.web.dom.Span
 import org.jetbrains.compose.web.dom.Text
 import org.jetbrains.compose.web.dom.Ul
+import org.w3c.dom.HTMLElement
 import org.w3c.dom.events.Event
 import org.w3c.dom.events.KeyboardEvent
-import kotlin.math.roundToInt
 
 /**
  * The people the plan screens show, for names and initials: the household's members, or on a trip the whole
@@ -56,9 +55,9 @@ private sealed interface PlanDialog {
  */
 @Composable
 fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, dayFirst: Boolean, water: WaterModel? = null) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var dialog by remember { mutableStateOf<PlanDialog?>(null) }
-    LaunchedEffect(Unit) { if (model.week == null) model.load() }
+    LoadEffect(Unit) { if (model.week == null) model.load() }
 
     // Arrow keys move between days, unless a field or dialog has the keyboard.
     DisposableEffect(Unit) {
@@ -87,6 +86,7 @@ fun PlanScreen(model: PlanModel, calendar: CalendarModel, household: Household, 
             Button(attrs = { classes("btn", "text"); onClick { model.error = null } }) { Text("Dismiss") }
         }
     }
+    ActionBanner(model.last, model.busy) { model.undo() }
     val week = model.week
     if (week == null) {
         P(attrs = { classes("muted") }) { Text("Loading…") }
@@ -127,7 +127,7 @@ private fun occasions(week: PlanDaysView): List<OccasionView> {
 
 @Composable
 private fun WeekStrip(model: PlanModel, week: PlanDaysView) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     Div(attrs = { classes("week-strip") }) {
         week.days.forEach { d ->
             Button(attrs = {
@@ -145,11 +145,15 @@ private fun WeekStrip(model: PlanModel, week: PlanDaysView) {
 
 @Composable
 private fun WeekGrid(model: PlanModel, household: Household, week: PlanDaysView, onAdd: (String, String) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val names = household.members().associate { it.id to it.name }
     var dragging by remember { mutableStateOf<String?>(null) }
     val occs = occasions(week)
-    Div(attrs = { classes("week-grid"); attr("role", "grid") }) {
+    // On a small screen the week scrolls sideways: bring the chosen day into view.
+    LoadEffect(model.selected, week.days.first().date) {
+        document.querySelector(".week-grid .day-head.on")?.asDynamic()?.scrollIntoView(js("({block: 'nearest', inline: 'center'})"))
+    }
+    Div(attrs = { classes("week-grid"); attr("role", "group"); attr("aria-label", "The week's meals") }) {
         Div(attrs = { classes("corner") })
         week.days.forEach { d ->
             Button(attrs = {
@@ -201,7 +205,7 @@ private fun WeekGrid(model: PlanModel, household: Household, week: PlanDaysView,
 
 @Composable
 private fun DayPanel(model: PlanModel, household: Household, day: PlanDayView, onAdd: (String) -> Unit, onMove: (MealView) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val names = household.members().associate { it.id to it.name }
     H2 { Text(Week.label(day.date) + if (day.date == model.today) " · Today" else "") }
 
@@ -243,7 +247,7 @@ private fun DayPanel(model: PlanModel, household: Household, day: PlanDayView, o
 
 @Composable
 private fun MealCard(model: PlanModel, m: MealView, names: Map<String, String>, onMove: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var confirmRemove by remember(m.entryId) { mutableStateOf(false) }
     Div(attrs = { classes("card", "meal-card", m.kind) }) {
         Div(attrs = { classes("row") }) {
@@ -257,7 +261,7 @@ private fun MealCard(model: PlanModel, m: MealView, names: Map<String, String>, 
             Div(attrs = { classes("grow") }) {
                 P { Text(m.title) }
                 P(attrs = { classes("small", "muted") }) {
-                    Text(listOfNotNull(m.cookedOn?.let { "cooked $it" }, m.note, m.kcal?.let { "about ${kcal(it)} kcal each" }).joinToString(" · "))
+                    Text(listOfNotNull("leftovers".takeIf { m.kind == "leftover" && m.title != "Leftovers" }, m.cookedOn?.let { "cooked $it" }, m.note, m.kcal?.let { "about ${kcal(it)} kcal each" }).joinToString(" · "))
                 }
             }
             if (m.kind == "recipe" && m.cookedOn == null) {
@@ -265,7 +269,7 @@ private fun MealCard(model: PlanModel, m: MealView, names: Map<String, String>, 
             }
             Button(attrs = { classes("btn", "text"); onClick { onMove() } }) { Text("Move") }
             if (confirmRemove) {
-                Button(attrs = { classes("btn", "danger"); onClick { scope.launch { model.remove(m.entryId) } } }) { Text("Remove") }
+                Button(attrs = { classes("btn", "danger"); onClick { scope.launch { model.remove(m.entryId, m.title) } } }) { Text("Remove") }
                 Button(attrs = { classes("btn", "text"); onClick { confirmRemove = false } }) { Text("Keep") }
             } else {
                 Button(attrs = { classes("btn", "text"); onClick { confirmRemove = true } }) { Text("Remove") }
@@ -315,7 +319,7 @@ private fun shareText(share: Double): String = when {
 /** "Had more or less": the phone's portion choices, as a compact menu. */
 @Composable
 private fun PortionMenu(model: PlanModel, entryId: String, personId: String, p: PortionView?) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     Select(attrs = {
         classes("compact")
         attr("aria-label", "Portion")
@@ -346,8 +350,27 @@ internal fun Dialog(title: String, onClose: () -> Unit, content: @Composable () 
         document.addEventListener("keydown", listener)
         onDispose { document.removeEventListener("keydown", listener) }
     }
+    // The keyboard goes into the dialog, stays there with Tab, and returns to where it was.
+    DisposableEffect(Unit) {
+        val before = document.activeElement as? HTMLElement
+        val dialog = document.querySelectorAll(".dialog").let { it.item(it.length - 1) } as? HTMLElement
+        dialog?.focus()
+        val keepIn: (Event) -> Unit = { e ->
+            val k = e as KeyboardEvent
+            val stops = dialog?.querySelectorAll("a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")
+            if (k.key == "Tab" && stops != null && stops.length > 0) {
+                val first = stops.item(0) as HTMLElement
+                val last = stops.item(stops.length - 1) as HTMLElement
+                val at = document.activeElement
+                if (k.shiftKey && (at == first || at == dialog)) { e.preventDefault(); last.focus() }
+                else if (!k.shiftKey && at == last) { e.preventDefault(); first.focus() }
+            }
+        }
+        dialog?.addEventListener("keydown", keepIn)
+        onDispose { before?.focus() }
+    }
     Div(attrs = { classes("scrim"); onClick { e -> if (e.target == e.currentTarget) onClose() } }) {
-        Div(attrs = { classes("dialog"); attr("role", "dialog"); attr("aria-label", title) }) {
+        Div(attrs = { classes("dialog"); attr("role", "dialog"); attr("aria-modal", "true"); attr("aria-label", title); attr("tabindex", "-1") }) {
             Div(attrs = { classes("row") }) {
                 H2(attrs = { classes("grow") }) { Text(title) }
                 Button(attrs = { classes("btn", "text"); onClick { onClose() } }) { Text("Close") }
@@ -380,7 +403,7 @@ internal fun PeopleChips(household: Household, chosen: List<String>, onChange: (
 
 @Composable
 private fun AddMealDialog(model: PlanModel, household: Household, date: String, occasion: String, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var people by remember { mutableStateOf(defaultPeople(model, household, date, occasion)) }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<DishSummary>>(emptyList()) }
@@ -390,8 +413,8 @@ private fun AddMealDialog(model: PlanModel, household: Household, date: String, 
     val label = model.week?.days?.flatMap { d -> d.people.flatMap { it.occasions } }?.firstOrNull { it.id == occasion }?.label ?: occasion
 
     // Search as you type, after a short pause.
-    LaunchedEffect(query) {
-        if (query.isBlank()) { results = emptyList(); return@LaunchedEffect }
+    LoadEffect(query) {
+        if (query.isBlank()) { results = emptyList(); return@LoadEffect }
         delay(250)
         results = model.search(query)
     }
@@ -449,7 +472,7 @@ private fun AddMealDialog(model: PlanModel, household: Household, date: String, 
 
 @Composable
 private fun MoveMealDialog(model: PlanModel, household: Household, meal: MealView, from: String, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var date by remember { mutableStateOf(from) }
     var occasion by remember { mutableStateOf(meal.occasionId) }
     val occs = model.week?.let { occasions(it) }.orEmpty()
@@ -477,7 +500,7 @@ private fun MoveMealDialog(model: PlanModel, household: Household, meal: MealVie
 
 @Composable
 private fun CreatePlanDialog(model: PlanModel, household: Household, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val week = model.week ?: return
     val occs = occasions(week)
     val days = Week.days(model.monday).filter { it >= week.today }.ifEmpty { Week.days(model.monday) }
@@ -540,7 +563,7 @@ private fun CreatePlanDialog(model: PlanModel, household: Household, onClose: ()
                     Li {
                         Div(attrs = { classes("grow") }) {
                             P { Text(c.title + if (c.fresh) " · fresh" else "") }
-                            P(attrs = { classes("small", "muted") }) { Text("${c.occasion} · ${c.days.joinToString { Week.label(it) }} · ${c.people.mapNotNull { names[it] }.joinToString()}") }
+                            P(attrs = { classes("small", "muted") }) { Text("${c.occasion} · ${Week.list(c.days)} · ${c.people.mapNotNull { names[it] }.joinToString()}") }
                         }
                         if (applied && c.alternatives.isNotEmpty()) {
                             Select(attrs = {
@@ -562,14 +585,14 @@ private fun CreatePlanDialog(model: PlanModel, household: Household, onClose: ()
 /** Download the plan as `.ics`, or make a feed link a calendar app keeps refreshing. */
 @Composable
 private fun CalendarDialog(model: PlanModel, calendar: CalendarModel, household: Household, me: WebMe, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var weeks by remember { mutableStateOf(1) }
     var person by remember { mutableStateOf(me.personId) }
     var feedName by remember { mutableStateOf("") }
     var feedPerson by remember { mutableStateOf(me.personId) }
     var copied by remember { mutableStateOf(false) }
     val names = household.members().associate { it.id to it.name }
-    LaunchedEffect(Unit) { calendar.load() }
+    LoadEffect(Unit) { calendar.load() }
 
     Dialog("Calendar", onClose) {
         H3 { Text("Download") }

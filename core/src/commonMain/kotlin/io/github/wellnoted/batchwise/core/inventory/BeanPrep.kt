@@ -9,6 +9,7 @@ import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.shopping.Demand
+import io.github.wellnoted.batchwise.core.shopping.ShoppingListBuilder
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
@@ -553,7 +554,7 @@ object HomemadeBeans {
         val lines = rows.groupBy { (d, kg) -> (d.foodId ?: d.name.lowercase()) + "|" + kg.first.type.id }.values.map { same ->
             val (d, kg) = same.first()
             Line(
-                d.foodId?.let(catalog::food)?.name ?: d.name, d.foodId, kg.first.type.id, kg.first.type.label,
+                ShoppingListBuilder.nameOf(d.foodId?.let(catalog::food), same.map { it.first }), d.foodId, kg.first.type.id, kg.first.type.label,
                 same.sumOf { it.second.second }, same.sumOf { it.third },
             )
         }.sortedBy { it.name.lowercase() }

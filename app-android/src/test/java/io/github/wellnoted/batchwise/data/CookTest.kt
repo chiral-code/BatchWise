@@ -124,4 +124,18 @@ class CookTest {
         Cook.commit(store, plan, "Cooked")
         assertEquals(setOf(lunch.id to "a"), store.eaten(monday, monday), "eating at half past twelve is lunch, not dinner")
     }
+
+    @Test
+    fun twoDishesAtOneMealEachTakeTheirPart() {
+        fun chickenLeft(second: Boolean): Double {
+            val (store, catalog) = setUp()
+            store.commit("Second dish", listOf(Change.UpsertRecipe(store.recipe("stew")!!.copy(id = "soup", title = "Quillon soup"))))
+            if (second) Planning.saveAll(store, listOf(Planning.entry(monday, "dinner", "soup", listOf(Attendee("a"), Attendee("b")))), "Soup")
+            val stew = store.planEntries(monday, monday).single { it.id.contains("stew") || (it.source as io.github.wellnoted.batchwise.core.household.MealSource.FromRecipe).recipeId == "stew" }
+            Cook.commit(store, Cook.plan(store, catalog, listOf(stew.id), monday), "Cooked")
+            return store.inventory().first { it.id == "chicken" }.quantity!!.amount
+        }
+        val alone = 2000.0 - chickenLeft(second = false)
+        assertEquals(alone / 2, 2000.0 - chickenLeft(second = true), alone * 0.05)
+    }
 }

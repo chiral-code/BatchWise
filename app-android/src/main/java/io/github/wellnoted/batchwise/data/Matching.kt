@@ -30,6 +30,8 @@ data class MatchSummary(
  * then every recipe is matched from memory in one fast pass.
  */
 class Matching(private val store: Store, private val catalog: AppCatalog) {
+    /** Whether there are foods to match with. */
+    val canMatch: Boolean get() = catalog.hasUsda
 
     fun matcher(extra: Map<String, String> = emptyMap()) = IngredientMatcher(catalog, store.confirmedMatches() + extra)
 

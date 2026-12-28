@@ -29,7 +29,7 @@ Most meal-prep apps give you one recipe and one portion. BatchWise starts from a
 - **A prep session, not a recipe.** *Prep session* merges the recipes you picked into one timed cooking run. *Cooking Mode* walks through every step across all of them, starts hands-free timers, and shows exactly the ingredients each step needs.
 - **Flexible eating days.** Three meals and a snack, 16:8, one meal a day, or your own shape. Days are never locked, and you can plan, shop for, or edit any date range, past or future.
 - **What's at home.** Track the fridge, freezer and pantry in counts and levels like *opened* or *low*, with use-by hints. Shopping lists subtract what you already have.
-- **Shopping that matches the store.** Lists group by aisle and by store, and carry quantities in the units you choose, metric or imperial.
+- **Shopping that matches the store.** Lists group by aisle and by store, and carry quantities in the units you choose, metric or imperial. Everyone in the household sees what's checked off. Keep a list of your own beside it, or switch to another household's.
 - **Works offline, on its own.** No account, no analytics, no server needed. Your recipes, photos and plans live on the phone.
 - **Bring your own recipes.** Import from a web page, a BatchWise recipe file, or another app's export. A starter set is included in [`samples/`](samples/).
 
@@ -68,7 +68,7 @@ BatchWise is an Android app (Android 8.0 / API 26 or newer). It isn't on an app 
 4. Add recipes. In **Recipes**, import from a web page or a file. To try the app with ready-made recipes, download [`starter-recipes.batchwise.json`](samples/starter-recipes.batchwise.json) to your phone, open it from **Files**, and choose BatchWise.
 5. Tap **Create plan** on the Recipes tab, pick your days, and let it build the week.
 
-**Updating:** install a newer APK over the old one. Your data is kept.
+**Updating:** BatchWise looks for a new release once a day and updates itself, keeping your data. Android asks you to confirm the first time, and every time on Android 11 or older. You can also install a newer APK over the old one by hand, or turn automatic updates off in Settings > Updates.
 
 **Verifying:** each release lists the APK's SHA-256 checksum. Compare it with `sha256sum` (Linux, macOS) or `Get-FileHash` (Windows) before installing.
 
@@ -106,11 +106,20 @@ On Windows, use `gradlew.bat` in place of `./gradlew`. Run the tests with:
 
 ```sh
 ./gradlew :core:jvmTest                  # shared engine: scaling, nutrition, planning, lists, importers
-./gradlew :app-android:testDebugUnitTest # the Android app's logic
+./gradlew :app-android:testDebugUnitTest # the Android app's logic and screens
 ./gradlew :server:test                   # the optional server: REST, MCP, auth, proposals
 ```
 
+The app's tests also draw its main screens on an ordinary phone, a narrow phone and one with large text. They fail when a word is split, cut off or off the screen, and save the pictures in `app-android/build/reports/screens`.
+
 CI ([`android.yml`](.github/workflows/android.yml), [`ci.yml`](.github/workflows/ci.yml)) runs these on every push.
+
+## Releasing
+
+1. Raise `versionCode` and `versionName` in [`app-android/build.gradle.kts`](app-android/build.gradle.kts) and merge to `main`.
+2. In the repository's **Actions** tab, choose **Release**, then **Run workflow**.
+
+The [workflow](.github/workflows/release.yml) tests, builds and publishes the APK, and installed apps update themselves to it. It needs the repository secret `BATCHWISE_KEYSTORE_BASE64`, the signing keystore as base64. It stops if the APK isn't signed with the key of the earlier releases.
 
 ## How it's built
 
@@ -126,14 +135,16 @@ CI ([`android.yml`](.github/workflows/android.yml), [`ci.yml`](.github/workflows
 Design and format documentation lives in [`docs/`](docs):
 
 - [SPEC.md](docs/SPEC.md): what BatchWise is and the principles behind it
-- [FORMAT.md](docs/FORMAT.md) and [recipe-file-format.md](docs/recipe-file-format.md): the JSON formats for backups and shared recipes
+- [FORMAT.md](docs/FORMAT.md) and [recipe-file-format.md](docs/recipe-file-format.md): the formats of backups and shared recipes
 - [SYNC.md](docs/SYNC.md): how phones and the server stay in step
 - [SERVER.md](docs/SERVER.md) and [SERVER_OPERATIONS.md](docs/SERVER_OPERATIONS.md): running the server
 - [VOICE.md](docs/VOICE.md): hands-free control while cooking
 
 ## Privacy
 
-BatchWise has no accounts, ads or analytics. Without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode,. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run.
+BatchWise has no accounts, ads or analytics. Once a day the app asks GitHub whether there is a newer release, which you can turn off in Settings > Updates. Otherwise, without a server, nothing leaves your phone except what you ask for: importing a recipe from a web page, looking up a barcode, or asking the assistant, which uses the AI service you set up. Recipes, photos, plans and the kitchen are stored on the device. With a server, data goes only to the server you run. If Android's own backup is on in the phone's settings, Android may also keep a copy of the app's data, without its photos, in your Google account.
+
+To keep everything safe, save a backup file from Settings > Back up and restore, or from the browser. It has the whole household and its photos, and any phone or server with BatchWise can restore it.
 
 ## Data
 

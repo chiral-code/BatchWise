@@ -42,13 +42,15 @@ class AuditLog(dir: Path) {
     private data class Head(
         val at: String, val actorName: String = "", val summary: String = "", val id: String = "", val seq: Long = 0,
         val keys: List<String> = emptyList(), val undoOf: String? = null, val deviceId: String? = null,
+        val batchIds: List<String> = emptyList(),
     )
 
     /** One line of an archive's index. */
     @Serializable
     private data class Row(
         val seq: Long, val id: String, val at: String, val summary: String, val actorName: String,
-        val keys: List<String> = emptyList(), val undoOf: String? = null, val deviceId: String? = null, val line: Int,
+        val keys: List<String> = emptyList(), val undoOf: String? = null, val deviceId: String? = null,
+        val batchIds: List<String> = emptyList(), val line: Int,
     )
 
     @Serializable
@@ -63,16 +65,49 @@ class AuditLog(dir: Path) {
 
     val lastSeq: Long get() = log().let { l -> synchronized(this) { l.entries.lastOrNull()?.seq ?: 0 } }
 
-    fun append(e: AuditEvent) {
+    /** Adds [events] with one write to the disk. They are in the index, so visible to others, only once all are written. */
+    fun append(events: List<AuditEvent>) {
         val l = log()
-        val bytes = (json.encodeToString(AuditEvent.serializer(), e) + "\n").toByteArray()
+        val lines = events.map { (json.encodeToString(AuditEvent.serializer(), it) + "\n").toByteArray() }
         synchronized(this) {
-            val offset = if (Files.exists(file)) Files.size(file) else 0L
-            Files.write(file, bytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
-            l.entries += FileStore.AuditIndex(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toSet(), e.undoOf, e.deviceId)
-            l.where += Live(offset, bytes.size - 1)
+            var offset = appendLines(java.io.ByteArrayOutputStream(lines.sumOf { it.size }).also { out -> lines.forEach(out::write) }.toByteArray())
+            events.zip(lines) { e, bytes ->
+                l.entries += FileStore.AuditIndex(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toSet(), e.undoOf, e.deviceId, e.batchIds)
+                l.where += Live(offset, bytes.size - 1)
+                offset += bytes.size
+            }
         }
     }
+
+    /** Takes event [id] and all after it off the live file: what a crash left of an [append] that didn't finish. Only at start-up. */
+    fun dropFrom(id: String): Unit = synchronized(this) {
+        val l = log()
+        val at = l.where.getOrNull(l.entries.indexOfFirst { it.id == id }) as? Live ?: return
+        FileChannel.open(file, StandardOpenOption.WRITE).use { ch -> ch.truncate(at.offset); ch.force(true) }
+        loaded = null
+    }
+
+    /**
+     * Writes lines (each ending in a newline) at the end of the live file, through to the disk, and
+     * returns where it starts. A file cut off mid-line, by a crash or a full disk, first gets the newline
+     * it lacks. Otherwise the new event would join the broken line and be unreadable at the next start.
+     */
+    private fun appendLines(bytes: ByteArray): Long =
+        FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE).use { ch ->
+            val size = ch.size()
+            val torn = size > 0 && ByteBuffer.allocate(1).let { last -> ch.read(last, size - 1); last.get(0) != '\n'.code.toByte() }
+            val buf = ByteBuffer.wrap(if (torn) byteArrayOf('\n'.code.toByte()) + bytes else bytes)
+            try {
+                ch.position(size)
+                while (buf.hasRemaining()) ch.write(buf)
+                ch.force(false)
+            } catch (e: java.io.IOException) {
+                // Leave no half-written line behind.
+                runCatching { ch.truncate(size) }
+                throw e
+            }
+            if (torn) size + 1 else size
+        }
 
     /** The full events for [pick] (positions in [entries]), in log order, numbered as the index numbers them. */
     fun read(pick: (List<FileStore.AuditIndex>) -> List<Int>): List<AuditEvent> {
@@ -139,7 +174,7 @@ class AuditLog(dir: Path) {
             val w = l.where[i] as? Live ?: return@mapNotNull null
             val n = lineAt[w.offset] ?: return@mapNotNull null
             val e = l.entries[i]
-            Row(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toList(), e.undoOf, e.deviceId, n)
+            Row(e.seq, e.id, e.at, e.summary, e.actorName, e.keys.toList(), e.undoOf, e.deviceId, e.batchIds, n)
         }
         writeAtomic(idx) { out -> out.bufferedWriter().let { w -> rows.forEach { w.write(json.encodeToString(Row.serializer(), it)); w.newLine() }; w.flush() } }
         writeAtomic(file) { out ->
@@ -175,13 +210,13 @@ class AuditLog(dir: Path) {
                     lines.filter { it.isNotEmpty() }.withIndex().mapNotNull { (line, text) ->
                         val h = runCatching { heads.decodeFromString(Head.serializer(), text) }.getOrNull() ?: return@mapNotNull null
                         n = maxOf(n + 1, h.seq)
-                        Row(n, h.id.ifEmpty { "legacy-$n" }, h.at, h.summary, h.actorName, h.keys, h.undoOf, h.deviceId, line)
+                        Row(n, h.id.ifEmpty { "legacy-$n" }, h.at, h.summary, h.actorName, h.keys, h.undoOf, h.deviceId, h.batchIds, line)
                     }.toList()
                 }
             }
             rows.forEach { r ->
                 n = r.seq
-                entries += FileStore.AuditIndex(r.seq, r.id, r.at, r.summary, r.actorName, r.keys.toSet(), r.undoOf, r.deviceId)
+                entries += FileStore.AuditIndex(r.seq, r.id, r.at, r.summary, r.actorName, r.keys.toSet(), r.undoOf, r.deviceId, r.batchIds)
                 where += Archived(gz, r.line)
             }
         }
@@ -190,7 +225,7 @@ class AuditLog(dir: Path) {
             if (isMarker(bytes)) return@scan
             val h = runCatching { heads.decodeFromString(Head.serializer(), String(bytes)) }.getOrNull() ?: return@scan
             n = maxOf(n + 1, h.seq)
-            entries += FileStore.AuditIndex(n, h.id.ifEmpty { "legacy-$n" }, h.at, h.summary, h.actorName, h.keys.toSet(), h.undoOf, h.deviceId)
+            entries += FileStore.AuditIndex(n, h.id.ifEmpty { "legacy-$n" }, h.at, h.summary, h.actorName, h.keys.toSet(), h.undoOf, h.deviceId, h.batchIds)
             where += Live(offset, bytes.size)
         }
         return Loaded(entries, where, archived)

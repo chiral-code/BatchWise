@@ -29,7 +29,7 @@ fun BatchWiseService.exportMeals(from: IsoDate, to: IsoDate, scope: PlanScope = 
         // Portions are worked out against the meals this scope sees, so the household's meals never share a plate with a trip's.
         plateCalculator(s.inScope(scope)), recipes::get, system,
         eaten = s.data.eaten.groupBy({ it.entryId }, { it.personId }).mapValues { it.value.toSet() },
-        leftoverName = { id -> inventory[id]?.name },
+        leftoverName = { id -> inventory[id]?.name }, leftoverRecipe = { id -> inventory[id]?.recipeId },
     )
 }
 

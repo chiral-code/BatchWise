@@ -72,21 +72,23 @@ internal suspend fun lookUp(c: io.github.wellnoted.batchwise.AppContainer, code:
     )
 }
 
-/** "What can I cook?": recipes ready or nearly ready from what's at home, using what goes off soonest first. */
+/** "What can I cook?": recipes ready or nearly ready from what's at home, using what goes off soonest first. With none, the closest ones and what each needs. */
 @Composable
 fun WhatToCookScreen(onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
-    val list by rememberQuery { WhatToCook.list(store, catalog, Dates.today().toString()) }
+    val list by rememberQuery { Dates.today().toString().let { today -> WhatToCook.list(store, catalog, today).ifEmpty { WhatToCook.closest(store, catalog, today) } } }
     ScreenScaffold("What can I cook?", onBack) { pad ->
         val l = list ?: return@ScreenScaffold Loading(Modifier.padding(pad))
         if (l.isEmpty()) return@ScreenScaffold EmptyState(
-            "Nothing quite ready",
-            "No recipe can be made from what's in the kitchen, even missing one or two things. Add more of what you have, or link items under \"Name this\".",
+            "No recipes yet",
+            "Add or import some, and the ones you can cook from what's in the kitchen show here.",
             Modifier.padding(pad),
         )
-        val (ready, almost) = l.partition { it.readiness == Readiness.READY }
+        val by = l.groupBy { it.readiness }
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 4.dp, bottom = 24.dp)) {
-          listOf("Ready now" to ready, "Missing one or two things" to almost).filter { it.second.isNotEmpty() }.forEach { (title, group) ->
-           item(key = title) { SectionCard(title) { group.forEach { r ->
+          listOf("Ready now" to Readiness.READY, "Missing one or two things" to Readiness.ALMOST, "Closest to ready" to Readiness.NOT_READY).forEach { (title, readiness) ->
+           val group = by[readiness] ?: return@forEach
+           val note = if (readiness == Readiness.NOT_READY) "Nothing can be cooked from what's in the kitchen yet. These need the fewest things." else null
+           item(key = title) { SectionCard(title, note = note) { group.forEach { r ->
                 ListItem(
                     colors = cardRowColors(),
                     headlineContent = { Text(r.title, fontWeight = FontWeight.SemiBold) },
@@ -95,7 +97,8 @@ fun WhatToCookScreen(onBack: () -> Unit, onOpenRecipe: (String) -> Unit) {
                             Text(
                                 when (r.readiness) {
                                     Readiness.READY -> "Everything's here"
-                                    else -> "Missing " + r.missing.joinToString { it.name.lowercase() + (it.have?.let { h -> " (have $h)" } ?: "") }
+                                    Readiness.NOT_READY -> WhatToCook.needs(r)
+                                    Readiness.ALMOST -> "Missing " + r.missing.joinToString { it.name.lowercase() + (it.have?.let { h -> " (have $h)" } ?: "") }
                                 },
                                 color = if (r.readiness == Readiness.READY) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -132,7 +135,8 @@ fun NameThisScreen(onBack: () -> Unit) {
         review = withContext(Dispatchers.IO) { NameThis.linkAndReview(c.store, c.matching) }
         // From a notice: the name it was about flashes.
         FocusBus.take { it as? io.github.wellnoted.batchwise.data.Inbox.Target.NameThis }?.let { t ->
-            flashName = review?.firstOrNull { io.github.wellnoted.batchwise.core.matching.IngredientMatcher.normalizeName(it.name) == io.github.wellnoted.batchwise.core.matching.IngredientMatcher.normalizeName(t.name) }?.name
+            val name = t.name ?: return@let
+            flashName = review?.firstOrNull { io.github.wellnoted.batchwise.core.matching.IngredientMatcher.normalizeName(it.name) == io.github.wellnoted.batchwise.core.matching.IngredientMatcher.normalizeName(name) }?.name
             delay(2_200)
             flashName = null
         }

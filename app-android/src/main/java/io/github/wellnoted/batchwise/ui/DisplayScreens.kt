@@ -105,7 +105,7 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 HorizontalDivider(Modifier.padding(top = 8.dp))
-                SettingHeading("Accent colour")
+                SettingHeading("Accent color")
                 Text(
                     "Buttons, highlights and tints across the app are made from it.",
                     Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -119,7 +119,7 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
                 }
                 if (s.accent == Accent.WALLPAPER) {
                     Text(
-                        "Colours taken from your phone's wallpaper, changing when it does.",
+                        "Colors taken from your phone's wallpaper, changing when it does.",
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -143,7 +143,7 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
                 val handSet = s.colors(dark).keys.count { it in BackgroundRoles }
                 if (handSet > 0) {
                     Text(
-                        "$handSet of these colours ${if (handSet == 1) "is" else "are"} set by hand in Advanced colours for the ${if (dark) "dark" else "light"} theme, and stay as you set them.",
+                        "$handSet of these colors ${if (handSet == 1) "is" else "are"} set by hand in Advanced colors for the ${if (dark) "dark" else "light"} theme, and stay as you set them.",
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -151,11 +151,11 @@ fun AppearanceScreen(onBack: () -> Unit, onAdvanced: () -> Unit) {
                 HorizontalDivider()
                 val changed = s.colors(dark).size
                 ListItem(
-                    headlineContent = { Text("Advanced colours") },
+                    headlineContent = { Text("Advanced colors") },
                     supportingContent = {
                         Text(
-                            if (changed == 0) "Set any colour by hand: background, text, buttons and more"
-                            else "$changed colour${if (changed == 1) "" else "s"} set by hand for the ${if (dark) "dark" else "light"} theme",
+                            if (changed == 0) "Set any color by hand: background, text, buttons and more"
+                            else "$changed color${if (changed == 1) "" else "s"} set by hand for the ${if (dark) "dark" else "light"} theme",
                         )
                     },
                     modifier = Modifier.clickable(onClick = onAdvanced),
@@ -192,7 +192,7 @@ private fun CustomBackgroundDialog(s: DisplaySettings, update: ((DisplaySettings
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "The page, cards and bars are made from this colour. A dark colour is used as it is in the dark theme, " +
+                    "The page, cards and bars are made from this color. A dark color is used as it is in the dark theme, " +
                         "a pale one in the light theme; otherwise its shade is made darker or lighter to suit.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -225,7 +225,7 @@ private fun CustomAccentDialog(s: DisplaySettings, update: ((DisplaySettings) ->
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "Buttons, highlights and tints in light and dark are made from this colour.",
+                    "Buttons, highlights and tints in light and dark are made from this color.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 ColorWheelPicker(
@@ -318,13 +318,13 @@ fun AdvancedColorsScreen(onBack: () -> Unit) {
     val set = s.colors(dark)
     var editing by remember { mutableStateOf<ColorRole?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
-    ScreenScaffold("Advanced colours", onBack, actions = {
+    ScreenScaffold("Advanced colors", onBack, actions = {
         if (set.isNotEmpty()) TextButton(onClick = { confirmReset = true }) { Text("Reset all") }
     }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
             item {
                 Text(
-                    "These are the ${if (dark) "dark" else "light"} theme's colours. Switch the theme to change the other one's.",
+                    "These are the ${if (dark) "dark" else "light"} theme's colors. Switch the theme to change the other one's.",
                     Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 SamplePanel(Modifier.padding(horizontal = 16.dp))
@@ -360,8 +360,8 @@ fun AdvancedColorsScreen(onBack: () -> Unit) {
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
-            title = { Text("Reset all colours?") },
-            text = { Text("Every colour you set by hand for the ${if (dark) "dark" else "light"} theme goes back to the accent's and background's.") },
+            title = { Text("Reset all colors?") },
+            text = { Text("Every color you set by hand for the ${if (dark) "dark" else "light"} theme goes back to the accent's and background's.") },
             confirmButton = { TextButton(onClick = { update { it.resetColors(dark) }; confirmReset = false }) { Text("Reset all") } },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
         )
@@ -437,7 +437,7 @@ fun AccessibilityScreen(onBack: () -> Unit) {
                     TextButton(onClick = { update { it.copy(textScale = 1f) } }, Modifier.padding(horizontal = 8.dp)) { Text("Back to 100%") }
                 }
                 HorizontalDivider()
-                SwitchSetting("High contrast", "Black and white behind the words, stronger colours, and outlines on cards and buttons", s.highContrast) { on -> update { it.copy(highContrast = on) } }
+                SwitchSetting("High contrast", "Black and white behind the words, stronger colors, and outlines on cards and buttons", s.highContrast) { on -> update { it.copy(highContrast = on) } }
                 HorizontalDivider()
                 SwitchSetting("Bold text", "All text a step heavier", s.boldText) { on -> update { it.copy(boldText = on) } }
                 HorizontalDivider()

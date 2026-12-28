@@ -107,26 +107,27 @@ object PortionSolver {
     fun chooseBasis(resolved: ResolvedRecipe): BasisChoice? {
         val declared = resolved.recipe.declaredNutritionPerServing?.takeIf { it.kcal > 0 }
         val linkedKcal = resolved.perServing.kcal
-        val unlinked = resolved.warnings.count { it.issue != ResolveIssue.UNMEASURED }
+        val unlinked = resolved.gaps.size
         val deviation = resolved.declaredKcalDeviation
         val macrosKnown = declared != null && listOf(Nutrient.PROTEIN, Nutrient.CARBS, Nutrient.FAT).all(declared::isKnown)
         val consistent = declared == null || !macrosKnown || abs(declared.atwaterNetKcal / declared.kcal - 1) <= INCONSISTENT
         val pct = deviation?.let { "${(abs(it) * 100).toInt()}%" }
-        val lines = "$unlinked ingredient${if (unlinked == 1) "" else "s"}"
+        // Names the lines, so whoever reads the reason can fix them: "1 ingredient not counted (Salt: its food (usda:321505) reports no calories)".
+        val lines = "$unlinked ingredient${if (unlinked == 1) "" else "s"} not counted (${resolved.gaps.joinToString("; ") { it.describe() }})"
         return when {
             declared == null ->
-                if (linkedKcal > 0) BasisChoice(NutritionBasis.INGREDIENTS, if (unlinked == 0) "all ingredients linked" else "linked ingredients only; $lines not linked") else null
+                if (linkedKcal > 0) BasisChoice(NutritionBasis.INGREDIENTS, if (unlinked == 0) "all ingredients linked" else "linked ingredients only; $lines") else null
             linkedKcal > 0 && abs(deviation!!) <= DISAGREEMENT ->
-                BasisChoice(NutritionBasis.INGREDIENTS, if (unlinked == 0) "all ingredients linked" else "linked ingredients match the stated calories; $lines not linked")
+                BasisChoice(NutritionBasis.INGREDIENTS, if (unlinked == 0) "all ingredients linked" else "linked ingredients match the stated calories; $lines")
             // Unlinked lines can explain falling short, never overshooting.
             unlinked > 0 && deviation!! < 0 && consistent ->
-                BasisChoice(NutritionBasis.DECLARED, "$lines not linked to foods, so the recipe's stated nutrition was used")
+                BasisChoice(NutritionBasis.DECLARED, "$lines, so the recipe's stated nutrition was used")
             consistent ->
                 BasisChoice(NutritionBasis.DECLARED, "linked ingredients come to $pct off the recipe's stated calories, so the stated nutrition was used; check the ingredient links", inDoubt = true)
             linkedKcal > 0 && unlinked == 0 ->
                 BasisChoice(NutritionBasis.INGREDIENTS, "the recipe's stated nutrition doesn't add up, so linked ingredients were used", inDoubt = true)
             else ->
-                BasisChoice(NutritionBasis.DECLARED, "the recipe's stated calories don't match its stated macros, and $lines aren't linked; check both", inDoubt = true)
+                BasisChoice(NutritionBasis.DECLARED, "the recipe's stated calories don't match its stated macros, and $lines; check both", inDoubt = true)
         }
     }
 

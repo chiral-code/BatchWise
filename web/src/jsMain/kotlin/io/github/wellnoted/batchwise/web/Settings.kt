@@ -68,6 +68,7 @@ enum class SettingsTab(val path: String, val label: String) {
     STORES("stores", "Stores and categories"),
     PRODUCTS("products", "Products"),
     DEVICES("devices", "Devices"),
+    BACKUP("backup", "Backup"),
     ;
 
     companion object {
@@ -154,7 +155,7 @@ data class PersonDraft(
 }
 
 /** Runs [block]; a refusal becomes [onError]'s message, signing out (401) and cancelling go up. */
-private suspend fun tryApi(onError: (String?) -> Unit, block: suspend () -> Unit): Boolean = try {
+internal suspend fun tryApi(onError: (String?) -> Unit, block: suspend () -> Unit): Boolean = try {
     block()
     true
 } catch (e: ApiException) {
@@ -209,10 +210,14 @@ class SettingsModel(private val api: BatchWiseApi) {
 
     suspend fun savePerson(d: PersonDraft): Boolean {
         val h = household ?: return false
+        // Two people with one name can't be told apart in a plan: a new person with a name someone has needs a yes.
+        if (d.id == null) h.nameClashMessage(d.name)?.let { clash ->
+            if (!kotlinx.browser.window.confirm("$clash\n\nAdd them as someone else anyway?")) return false
+        }
         return submit(if (d.id == null) "Add ${d.name.trim()}" else "Edit ${d.name.trim()}", d.changes(h))
     }
 
-    suspend fun removePerson(p: Person) = submit("Remove ${p.name}", listOf(Change.DeletePerson(p.id)))
+    suspend fun removePerson(p: Person) = act("Removed ${p.name}") { api.removePerson(p.id) }
 
     // Travel mode (core Trips): a member's own switch, who they travel with, and the guests on the trip.
 
@@ -223,7 +228,7 @@ class SettingsModel(private val api: BatchWiseApi) {
     }
 
     suspend fun setTravel(p: Person, on: Boolean) =
-        trip(if (on) "${p.name} is travelling" else "${p.name} is home") { h -> if (on) TripChanges.start(h, p.id) else TripChanges.leave(h, p.id) }
+        trip(if (on) "${p.name} is traveling" else "${p.name} is home") { h -> if (on) TripChanges.start(h, p.id) else TripChanges.leave(h, p.id) }
 
     suspend fun travelWith(p: Person, other: Person) = trip("${p.name} travels with ${other.name}") { TripChanges.travelWith(it, p.id, other.id) }
 

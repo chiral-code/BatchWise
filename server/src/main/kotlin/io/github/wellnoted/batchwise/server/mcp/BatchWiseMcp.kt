@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.server.mcp
 
+import io.github.wellnoted.batchwise.core.agent.ToolArguments
 import io.github.wellnoted.batchwise.server.exportMeals
 import io.github.wellnoted.batchwise.server.exportWorkbook
 import io.github.wellnoted.batchwise.server.parseUnitSystem
@@ -112,6 +113,10 @@ import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.food.FoodSource
 import io.github.wellnoted.batchwise.core.food.FoodTrait
 import io.github.wellnoted.batchwise.core.nutrition.Nutrient
+import io.github.wellnoted.batchwise.core.food.FoodNutrition
+import io.github.wellnoted.batchwise.core.recipe.PrepText
+import io.github.wellnoted.batchwise.server.checkFoodForLink
+import io.github.wellnoted.batchwise.server.nutritionAlternatives
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.ActivityLevel
 import io.github.wellnoted.batchwise.core.people.Person
@@ -273,7 +278,8 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - Water is each person's own and has no calories: "I drank a bottle of water" is log_water for that person (container glass or bottle, their own sizes, or an amount), never add_drink or a meal. get_water reads their day against their goal.
 - "What did I eat this month?" for a doctor or dietitian: export_meal_record gives one person's meals marked eaten, drinks they counted and water they logged, with amounts, nutrients, day totals against targets and estimates flagged. Planned meals they didn't mark aren't in it.
 - To move recipes between a phone, another household and you: export_recipes gives a recipe file (batchwise-recipes v1, what the phone's Share makes), import_recipes takes one. Recipes already there are kept beside them unless on_conflict=replace.
-- A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros.
+- A recipe with no nutrition yet (ingredients not linked to foods) is scaled by servings instead of portioned: the problems list says so. Shopping amounts are still right; link its foods to balance macros. get_recipe names each ingredient that adds nothing (ingredientGaps: no food, a food id that doesn't exist, a unit that can't be converted, or a food that reports no calories, which is common for USDA Foundation foods like table salt) with how to fix it; link such a line to an SR Legacy or Branded food with full nutrition. confirm_ingredient_match(es) and swap_ingredient refuse a food with no calories (or no protein, fat and carbs) unless allow_incomplete is set.
+- An ingredient's prep is for preparation only ("thinly sliced"), never an amount. Put amounts in quantity and unit, a count people use (2 large onions, 3 cloves) in measure, and a part of a line that isn't eaten (a soak, marinade or frying oil that's poured off) in eatenFraction. For a recipe made fresh, get_recipe's batch and get_plan's partOfBatch say when the people planned use only part of the recipe as written, and what is left over.
 - Check food ids before saving matches: get_foods shows what an id is, and confirm_ingredient_matches with dry_run checks a batch. Never match a plant-based name (vegan cheese, meatless sausage) to the animal food, or equipment (foil, skewers) to anything; mark equipment with mark_not_food.
 - A food in the wrong shopping aisle (coconut milk under nuts) is fixed with set_food_details.
 - Prices from a receipt, price tag or shelf photo: read each line, match it to a food (search_foods, or add_food), and save them all with one record_prices call. It always waits for the household to confirm.
@@ -288,9 +294,6 @@ BatchWise is a household meal-prep planner. Use these tools to read and change i
 - To set up shopping, work through list_unmapped_foods(store), then suggest_products (a batch search that ranks neutrally unless the user gave a selection rule), and save the chosen products in bulk with map_products; use search_products for a single odd item. Prefer one map_products call over many map_product calls.
 - Walmart and Kroger can both be on. A food is mapped per store (map_product with store_id). walmart_cart_links covers the Walmart part of the list; kroger_cart adds the Kroger part to the user's Kroger cart (dry_run first; status not_connected means the user connects Kroger in the app).
 """
-
-/** Thrown for bad tool arguments. Becomes an error result, not a protocol failure. */
-private class ToolInputException(message: String) : RuntimeException(message)
 
 private class ToolDef(
     val name: String,
@@ -313,7 +316,7 @@ private class Args(private val o: JsonObject) {
     fun raw(k: String): JsonElement? = o[k]
     fun strOrNull(k: String): String? = (o[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     fun num(k: String): Double? = (o[k] as? JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
-    fun int(k: String): Int? = (o[k] as? JsonPrimitive)?.intOrNull
+    fun int(k: String): Int? = (o[k] as? JsonPrimitive)?.let { p -> p.intOrNull ?: p.doubleOrNull?.takeIf { it % 1.0 == 0.0 }?.toInt() }
     fun bool(k: String): Boolean? = (o[k] as? JsonPrimitive)?.booleanOrNull
 
     /** The "prep" argument: bulk, fresh or ready_to_eat, null when not given. */
@@ -361,6 +364,16 @@ private fun drinkFrom(a: Args, name: String? = null): DrinkPairing {
     }
 }
 
+/** The fields of a list's items, space separated by type. What they mean is in the list's own description. */
+private fun JsonObjectBuilder.itemFields(text: String = "", numbers: String = "", whole: String = "", switches: String = "") = putJsonObject("items") {
+    put("type", "object")
+    putJsonObject("properties") {
+        for ((names, type) in listOf(text to "string", numbers to "number", whole to "integer", switches to "boolean")) {
+            names.split(' ').filter { it.isNotEmpty() }.forEach { putJsonObject(it) { put("type", type) } }
+        }
+    }
+}
+
 private fun JsonObjectBuilder.stringArray(name: String, description: String) =
     putJsonObject(name) { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", description) }
 
@@ -370,6 +383,10 @@ class ToolRun(val result: JsonElement?, val error: String?, val warning: String?
 
 private class BuiltTool(val def: ToolDef, val tool: Tool) {
     fun visibleTo(p: Principal) = def.domain == null || p.can(def.domain, def.access)
+
+    /** Checks the arguments ([ToolArguments]) and runs the tool. */
+    suspend fun run(principal: Principal, arguments: JsonObject): JsonElement =
+        def.handler(Caller(principal), Args(ToolArguments.check(def.name, tool.inputSchema.properties ?: JsonObject(emptyMap()), arguments, ::ToolInputException)))
 }
 
 /**
@@ -409,9 +426,10 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
      * The same handler, checks and messages as an MCP call; null when there's no such tool for them.
      */
     suspend fun run(principal: Principal, name: String, arguments: JsonObject): ToolRun? {
-        val t = byName[name]?.takeIf { it.visibleTo(principal) }?.def ?: return null
+        val built = byName[name]?.takeIf { it.visibleTo(principal) } ?: return null
+        val t = built.def
         return try {
-            val out = t.handler(Caller(principal), Args(arguments))
+            val out = built.run(principal, arguments)
             ToolRun(out, null, if (t.needsFoods) service.foodDatabaseWarning else null)
         } catch (e: CancellationException) {
             throw e
@@ -422,8 +440,9 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
     }
 
     private suspend fun call(principal: Principal, request: CallToolRequest): CallToolResult {
-        val t = byName[request.params.name]?.takeIf { it.visibleTo(principal) }?.def
+        val built = byName[request.params.name]?.takeIf { it.visibleTo(principal) }
             ?: return CallToolResult(content = listOf(TextContent("Tool ${request.params.name} not found")), isError = true)
+        val t = built.def
         val arguments = request.arguments ?: JsonObject(emptyMap())
         fun failed(e: Throwable): CallToolResult {
             LOG.error("Tool {} failed ({})", t.name, ToolErrors.argSummary(arguments), e)
@@ -431,10 +450,10 @@ private class McpToolset(private val service: BatchWiseService, private val byNa
         }
         return try {
             BatchWiseMcp.testHook?.invoke(t.name)
-            val out = t.handler(Caller(principal), Args(arguments))
+            val out = built.run(principal, arguments)
             val warning = if (t.needsFoods) service.foodDatabaseWarning else null
             CallToolResult(
-                content = listOf(TextContent(ApiJson.encodeToString(JsonElement.serializer(), out))) +
+                content = listOf(TextContent(out.toString())) +
                     listOfNotNull(warning?.let { TextContent("Warning: $it") }),
             )
         } catch (e: CancellationException) {
@@ -760,7 +779,7 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
-                "add_guest", "Quick-add a guest or friend so they can be included in meals with a properly sized portion. No account is needed.",
+                "add_guest", "Quick-add a guest or friend so they can be included in meals with a properly sized portion. No account is needed. A name someone already has (case aside) is refused: use that person, or pass confirm_different_person after the user says it's someone else.",
                 Domain.HOUSEHOLD, Access.PROPOSE, readOnly = false,
                 schema = {
                     prop("name", "string", "Display name")
@@ -770,16 +789,18 @@ object BatchWiseMcp {
                     prop("age", "integer", "Age in years (default 35)")
                     prop("activity", "string", "sedentary, light, moderate, active or very_active (default light)")
                     prop("save_as_friend", "boolean", "Keep them for future meals (default true)")
+                    prop("confirm_different_person", "boolean", "Only when someone in the household already has this name and the user confirms this is a different person. Otherwise the name is refused; use the existing person, or a name that tells them apart")
                 },
                 required = listOf("name", "sex", "height_cm", "weight_kg"),
             ) { a ->
+                if (a.bool("confirm_different_person") != true) service.snapshot.data.household.nameClashMessage(a.str("name"))?.let { throw ToolInputException("$it Nothing was added. Pass confirm_different_person=true only if the user said this is a different person.") }
                 val guest = Person.quickGuest(
                     id = "guest-" + UUID.randomUUID().toString().take(8), name = a.str("name"),
-                    sex = Sex.valueOf(a.str("sex").uppercase()),
+                    sex = choice<Sex>("sex", a.str("sex")),
                     heightCm = a.num("height_cm") ?: throw ToolInputException("height_cm is required"),
                     weightKg = a.num("weight_kg") ?: throw ToolInputException("weight_kg is required"),
                     ageYears = a.int("age") ?: 35,
-                    activity = a.strOrNull("activity")?.let { ActivityLevel.valueOf(it.uppercase()) } ?: ActivityLevel.LIGHT,
+                    activity = a.strOrNull("activity")?.let { choice<ActivityLevel>("activity", it) } ?: ActivityLevel.LIGHT,
                 ).let { if (a.bool("save_as_friend") != false) it.copy(kind = PersonKind.FRIEND) else it }
                 buildJsonObject {
                     put("personId", guest.id)
@@ -840,6 +861,7 @@ object BatchWiseMcp {
                     prop("activity", "string", "sedentary, light, moderate, active or very_active (default light)")
                     stringArray("restrictions", "Allergies and diets by id or name, e.g. ['peanuts', 'vegetarian', 'gluten_free']; allergens are treated as allergies")
                     prop("child", "boolean", "A child: never offered alcohol")
+                    prop("confirm_different_person", "boolean", "Only when someone already has this name and the user says this is a different person; otherwise the name is refused")
                     prop("saved_person", "string", "Bring a friend already saved in the household (their id) instead")
                 },
                 required = listOf("traveler"),
@@ -859,7 +881,7 @@ object BatchWiseMcp {
                             val activity = a.strOrNull("activity")?.let { runCatching { ActivityLevel.valueOf(it.uppercase()) }.getOrNull() ?: throw ToolInputException("activity is sedentary, light, moderate, active or very_active") } ?: ActivityLevel.LIGHT
                             val body = Trips.bodyFor(sex, a.num("height_cm"), a.num("weight_kg"), a.int("age"), activity)
                                 ?: throw ToolInputException("height_cm (90 to 250), weight_kg (25 to 350) and age (12 to 110) are needed to work out calories")
-                            val guest = Trips.namedGuest(start.data.household, tripId, name, body, a.strings("restrictions").map(::restrictionNamed), a.bool("child") == true)
+                            val guest = Trips.namedGuest(start.data.household, tripId, name, body, a.strings("restrictions").map(::restrictionNamed), a.bool("child") == true, a.bool("confirm_different_person") == true)
                             added += guest
                             TripChanges.addGuest(start.data.household, tripId, guest)
                         }
@@ -949,7 +971,10 @@ object BatchWiseMcp {
             },
             ToolDef(
                 "get_recipe", "Full recipe, with its prep (bulk: cooked once and eaten over several days; fresh: made each time it's eaten; ready_to_eat: nothing to cook or prepare), the drinks saved to go with it (pairings) and whether it has alcohol in it. Pass people (person ids) to also get each person's scaled portion for a date and occasion. " +
-                    "A person with calorie balancing on gets a portion for their balanced target: then normalTargetKcal and balancing say what it would have been and why.",
+                    "A person with calorie balancing on gets a portion for their balanced target: then normalTargetKcal and balancing say what it would have been and why. " +
+                    "ingredientGaps names each ingredient that adds nothing to calories and macros (no food, a food id that doesn't exist, a unit that can't be converted, a food with no calories) and how to fix it; a portion's gaps and basisReason name them too. " +
+                    "A portion's plateGrams leaves out what's poured off (eatenFraction on a line), and a line's household is its amount as people count it, scaled. " +
+                    "For a recipe made fresh, batch says when the people's portions use only part of the recipe as written, and what is left over.",
                 Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("id", "string", "Recipe id")
@@ -981,19 +1006,28 @@ object BatchWiseMcp {
                             }
                         }
                     }
+                    // Which lines add nothing to calories and macros, and how to fix each: not just how many.
+                    val gaps = io.github.wellnoted.batchwise.core.recipe.ResolvedRecipe.resolve(recipe, service.catalog()).gaps
+                    if (gaps.isNotEmpty()) put("ingredientGaps", ApiJson.encodeToJsonElement(ListSerializer(io.github.wellnoted.batchwise.server.IngredientGap.serializer()), service.gapViews(gaps)))
+                    PrepText.warnings(recipe).takeIf { it.isNotEmpty() }?.let { w -> putJsonArray("prepWarnings") { w.forEach { add(JsonPrimitive(it)) } } }
                     val people = a.strings("people")
                     if (people.isNotEmpty()) {
                         val (ep, problems) = service.portions(recipe.id, people, a.strOrNull("date") ?: service.today(), a.strOrNull("occasion") ?: "dinner")
                         put("portions", ApiJson.encodeToJsonElement(ListSerializer(PortionView.serializer()), ep?.let(service::portionViews).orEmpty()))
+                        // A recipe made fresh lists the whole batch; a cook for these people may use only part of it.
+                        ep?.let(service::batchUse)?.let { put("batch", ApiJson.encodeToJsonElement(io.github.wellnoted.batchwise.server.BatchUseView.serializer(), it)) }
                         if (problems.isNotEmpty()) put("problems", problems.joinToString("; ") { it.describe() })
                     }
                 }
             },
             ToolDef(
-                "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original. A recipe saved without pairings keeps the drinks it had; change those with set_recipe_pairings. Saved without prep, it keeps how it was prepped (bulk for a new recipe).",
+                "save_recipe", "Create or replace a recipe. Pass a BatchWise-format recipe object (see the server instructions). Use fork_recipe to modify an existing recipe without changing the original. A recipe saved without pairings keeps the drinks it had; change those with set_recipe_pairings. Saved without prep, it keeps how it was prepped (bulk for a new recipe). " +
+                    "An ingredient's prep is for preparation only (\"thinly sliced\", \"peeled and cut in chunks\"), never an amount: put amounts in quantity and unit, and a count people use (2 large onions, 3 cloves, juice of 1 lemon) in measure {count, unit: singular noun like \"large onion\"} so it scales with the portion. A prep that holds an amount (\"1.88 lb\", \"3 cloves\") is saved but comes back in warnings, because it doesn't scale and contradicts the quantity. " +
+                    "Mark part of a line that isn't eaten (a buttermilk soak that's poured off, a marinade left in the dish, frying oil left in the pan) with eatenFraction: 0 for all of it, 0.5 for half; it still counts for shopping but not for the portion's weight or nutrients. " +
+                    "The result's warnings also name any ingredient whose foodId doesn't exist or whose food reports no calories, with better matches.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
-                    putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep, role, foodId}], steps[{text}] (one short action each, no amounts), tags, and process ({template} or {kind, stages}) when making it starts a ferment or other batch") }
+                    putJsonObject("recipe") { put("type", "object"); put("description", "Recipe in BatchWise JSON format: id, title, servings, ingredients[{name, quantity, unit, prep (preparation only, no amounts), measure {count, unit}, eatenFraction (0..1, default 1), role, foodId}], steps[{text}] (one short action each, no amounts), tags, and process ({template} or {kind, stages}) when making it starts a ferment or other batch") }
                     prop("variant_of", "string", "Id of the recipe this is a variation of (dairy-free, higher protein…). It then shows as a version of that dish. Give the variation its own id.")
                     prop("variant_label", "string", "Short name for the variation, e.g. 'Dairy-free'")
                     prop("category", "string", "breakfast, main (lunch/dinner), snack or drink. A variation defaults to its original's.")
@@ -1006,10 +1040,11 @@ object BatchWiseMcp {
                 val category = a.strOrNull("category")?.let { MealCategory.parse(it) ?: throw ToolInputException("category is breakfast, main, snack or drink") }
                 // Said here or in the recipe itself; otherwise the recipe keeps the one it had.
                 val prep = a.prep() ?: recipe.prep.takeIf { "prep" in raw }
-                ApiJson.encodeToJsonElement(
+                val result = ApiJson.encodeToJsonElement(
                     SubmitResult.serializer(),
                     service.saveRecipe(p, recipe, a.strOrNull("variant_of"), a.strOrNull("variant_label"), category, prep),
                 )
+                withWarnings(result, PrepText.warnings(recipe) + foodWarnings(service, recipe))
             },
             ToolDef(
                 "fork_recipe", "Make a modified copy of a recipe (a versioned fork that keeps a link to the original). Lists you pass replace the original's.",
@@ -1025,7 +1060,12 @@ object BatchWiseMcp {
                 required = listOf("id", "title"),
             ) { a ->
                 val base = service.recipe(a.str("id"))
-                val ingredients = a.array("ingredients")?.map { ApiJson.decodeFromJsonElement(RecipeIngredient.serializer(), it) }
+                val ingredients = a.array("ingredients")?.let { list ->
+                    val dropped = ToolArguments.unknownFields(list, ListSerializer(RecipeIngredient.serializer()).descriptor, "ingredients")
+                    if (dropped.isNotEmpty()) throw ToolInputException(ToolArguments.unknownRecipeFields(dropped))
+                    runCatching { ApiJson.decodeFromJsonElement(ListSerializer(RecipeIngredient.serializer()), list) }
+                        .getOrElse { throw ToolInputException("ingredients aren't valid BatchWise JSON: ${it.message?.take(300)}") }
+                }
                 val steps = a.strings("steps").takeIf { it.isNotEmpty() }?.map { Step(it) }
                 val fork = base.fork(base.id + "-" + UUID.randomUUID().toString().take(6), a.str("title")) { r ->
                     r.copy(
@@ -1162,14 +1202,14 @@ object BatchWiseMcp {
                     "files that are missing, over the photo limit or not JPEG, PNG or WebP. With dry_run=false the photos are stored and every recipe gets its pointer in one change set. Only when the user asks.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
                 schema = {
-                    prop("source_dir", "string", "Folder holding the export's images (default: import-images inside the server's data directory)")
+                    prop("source_dir", "string", "Folder holding the export's images inside the server's data directory, e.g. my-export (default: import-images)")
                     prop("dry_run", "boolean", "Report only (default true)")
                     prop("limit", "number", "Most recipes to look at in this run (default 5000)")
                 },
             ) { a ->
                 val store = images ?: throw ToolInputException("this server has no photo storage")
                 val dry = a.bool("dry_run") != false
-                val dir = a.strOrNull("source_dir")?.let { java.nio.file.Paths.get(it) } ?: importImages
+                val dir = a.strOrNull("source_dir")?.let { PhotoBackfill.folder(importImages.parent, it) } ?: importImages
                 val report = PhotoBackfill.run(
                     service.snapshot.library.recipes, service.snapshot.data.recipeImages, dir, fetcher, store,
                     apply = !dry, limit = (a.int("limit") ?: 5000).coerceIn(1, 20_000),
@@ -1535,7 +1575,10 @@ object BatchWiseMcp {
                         addJsonObject {
                             put("foodId", c.foodId); put("name", c.name)
                             food?.let { f ->
-                                put("kcalPer100g", f.per100g.kcal); put("proteinPer100g", f.per100g.proteinG)
+                                // null where the source reports nothing; a 0 would read as a food with no calories.
+                                if (f.per100g.isKnown(Nutrient.KCAL)) put("kcalPer100g", f.per100g.kcal) else put("kcalPer100g", JsonNull)
+                                if (f.per100g.isKnown(Nutrient.PROTEIN)) put("proteinPer100g", f.per100g.proteinG) else put("proteinPer100g", JsonNull)
+                                if (FoodNutrition.incomplete(f)) put("nutritionComplete", false)
                                 put("category", f.category ?: ""); put("defaultRole", f.defaultRole.name)
                             }
                         }
@@ -1569,8 +1612,8 @@ object BatchWiseMcp {
                     prop("role", "string", "PROTEIN, CARB, FAT, VEG, FLAVOR (default) or FIXED: how portioning may scale it")
                     prop("store_section", "string", "Aisle for shopping lists, e.g. 'International'")
                     prop("category", "string", "e.g. 'Sauces and condiments'")
-                    stringArray("allergens", "Any of DAIRY, EGG, GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME, FISH, SHELLFISH, RED_MEAT, PORK, POULTRY, OTHER_ANIMAL, HONEY, ALCOHOL. Shown as unconfirmed until a person checks.")
-                    putJsonObject("grams_per") { put("type", "object"); put("description", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert") }
+                    stringArray("allergens", "Any of the allergens DAIRY, EGG, GLUTEN, WHEAT, TREE_NUT, PEANUT, SOY, SESAME, FISH, SHELLFISH, or the diet tags RED_MEAT, PORK, POULTRY, OTHER_ANIMAL, HONEY, ALCOHOL (shown apart as dietTags, not as allergens). Shown as unchecked until a person checks.")
+                    putJsonObject("grams_per") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "number") }; put("description", "Weight of one count unit in grams, e.g. {\"can\": 400, \"item\": 50}, so recipe amounts like '1 can' convert") }
                     prop("density_g_per_ml", "number", "Grams per ml, so cups and spoons convert")
                     stringArray("match_names", "Ingredient names (as in recipes) that mean this food")
                     prop("store_id", "string", "Store it's always bought at (from list_stores), or 'home'")
@@ -1583,7 +1626,7 @@ object BatchWiseMcp {
                 if (a.strOrNull("food_id") != null && existing == null) throw ToolInputException("no household food '$id'; leave food_id out to add a new one")
                 val per100g = Nutrients.of(a.num("kcal"), a.num("protein_g"), a.num("fat_g"), a.num("carbs_g"), a.num("fiber_g"), a.num("sugar_g"), a.num("sodium_mg"))
                 val role = a.strOrNull("role")?.let { r -> runCatching { Role.valueOf(r.uppercase()) }.getOrElse { throw ToolInputException("role is PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED") } }
-                val traits = a.strings("allergens").map { t -> runCatching { FoodTrait.valueOf(t.uppercase()) }.getOrElse { throw ToolInputException("unknown allergen '$t'") } }.toSet()
+                val traits = a.strings("allergens").map { choice<FoodTrait>("allergens", it) }.toSet()
                 val gramsPer = a.obj("grams_per")?.mapNotNull { (k, v) ->
                     val unit = MeasureUnit.parse(k) ?: throw ToolInputException("unknown unit '$k' in grams_per")
                     (v as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }?.let { unit.key to it }
@@ -1610,9 +1653,17 @@ object BatchWiseMcp {
             ToolDef(
                 "confirm_ingredient_match", "Say which food an ingredient name means. Applies to every recipe using that name and is remembered for future imports.",
                 Domain.RECIPES, Access.PROPOSE, readOnly = false,
-                schema = { prop("name", "string", "Ingredient name exactly as in the recipe"); prop("food_id", "string", "Food id from search_foods or match_ingredients") },
+                schema = {
+                    prop("name", "string", "Ingredient name exactly as in the recipe"); prop("food_id", "string", "Food id from search_foods or match_ingredients")
+                    prop("allow_incomplete", "boolean", "Link a food that reports no calories, or none of protein, fat and carbs, anyway (default false: it's refused, with better matches named)")
+                },
                 required = listOf("name", "food_id"),
-            ) { a -> ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatch(p, a.str("name"), a.str("food_id"))) },
+            ) { a ->
+                val food = service.catalog().food(a.str("food_id")) ?: throw ToolInputException("no such food '${a.str("food_id")}'. Check it with get_foods or search_foods; nothing was saved.")
+                val warning = try { service.checkFoodForLink(food, a.bool("allow_incomplete") == true, a.str("name")) } catch (e: IllegalArgumentException) { throw ToolInputException(e.message ?: "that food has no nutrition") }
+                val result = ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatch(p, a.str("name"), a.str("food_id")))
+                withWarnings(result, listOfNotNull(warning))
+            },
             ToolDef(
                 "list_pending_matches",
                 "Names that still need a food, from recipes and the inventory together, most used first: each with how many recipe lines and inventory items use it and candidate foods (kcal and protein per 100 g, category, data type). " +
@@ -1634,9 +1685,10 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("matches") {
                         put("type", "array"); put("description", "[{name, food_id}]: the ingredient name exactly as in recipes, and the chosen food id")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name food_id")
                     }
                     prop("dry_run", "boolean", "Only check: show what each id is (name, category, kcal) without saving, so the choices can be verified first")
+                    prop("allow_incomplete", "boolean", "Link foods that report no calories, or none of protein, fat and carbs, anyway (default false: such a food is refused, with better matches named)")
                 },
                 required = listOf("matches"),
             ) { a ->
@@ -1648,15 +1700,27 @@ object BatchWiseMcp {
                         val f = catalog.food(id)
                         addJsonObject {
                             put("name", name); put("food_id", id)
-                            if (f == null) put("error", "no such food") else { put("food", f.name); f.category?.let { put("category", it) }; put("kcalPer100g", f.per100g.kcal) }
+                            if (f == null) put("error", "no such food") else {
+                                put("food", f.name); f.category?.let { put("category", it) }
+                                if (f.per100g.isKnown(Nutrient.KCAL)) put("kcalPer100g", f.per100g.kcal) else put("kcalPer100g", JsonNull)
+                                FoodNutrition.problem(f)?.let { put("nutritionProblem", it) }
+                            }
                         }
                     }
                 }
                 val unknown = pairs.filter { (_, id) -> catalog.food(id) == null }
+                val allowIncomplete = a.bool("allow_incomplete") == true
+                // Every one is checked before any is saved, so a bad one doesn't leave the rest half done.
+                val incomplete = pairs.mapNotNull { (name, id) -> catalog.food(id)?.let { f -> FoodNutrition.problem(f)?.let { _ -> name to f } } }
+                val refused = incomplete.filter { (_, f) -> FoodNutrition.unusable(f) }
                 when {
                     a.bool("dry_run") == true -> buildJsonObject { put("dry_run", true); put("matches", check) }
                     unknown.isNotEmpty() -> throw ToolInputException("unknown food ids: ${unknown.joinToString { "${it.second} (for '${it.first}')" }}. Check them with get_foods or search_foods; nothing was saved.")
+                    refused.isNotEmpty() && !allowIncomplete -> throw ToolInputException(
+                        refused.joinToString("\n") { (name, f) -> try { service.checkFoodForLink(f, false, name); "" } catch (e: IllegalArgumentException) { e.message.orEmpty().removeSuffix(" Nothing was saved.") } } + "\nNothing was saved.",
+                    )
                     else -> buildJsonObject {
+                        if (incomplete.isNotEmpty()) putJsonArray("warnings") { incomplete.forEach { (name, f) -> add(JsonPrimitive(service.checkFoodForLink(f, true, name) ?: "")) } }
                         put("matches", check)
                         put("result", ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.confirmMatches(p, pairs)))
                     }
@@ -1681,6 +1745,7 @@ object BatchWiseMcp {
                     prop("new_name", "string", "How recipes should write the new food (default: the new food's name; set it when that name is a long database name)")
                     prop("rename_text", "boolean", "Rename the lines and rewrite the title and steps to the new name (default true); false only relinks")
                     prop("dry_run", "boolean", "Default true: only report. Pass false to apply or propose")
+                    prop("allow_incomplete", "boolean", "Swap to a food that reports no calories, or none of protein, fat and carbs, anyway (default false: refused, with better matches named)")
                 },
                 required = listOf("old_food", "new_food"),
             ) { a ->
@@ -1693,7 +1758,7 @@ object BatchWiseMcp {
                 val report = service.swapIngredient(
                     p, a.str("old_food"), a.str("new_food"), scope,
                     io.github.wellnoted.batchwise.core.recipe.SwapExclusions(a.strings("exclude_recipe_ids").toSet(), a.strings("exclude_text")),
-                    a.strOrNull("new_name"), a.bool("rename_text") != false, a.bool("dry_run") != false,
+                    a.strOrNull("new_name"), a.bool("rename_text") != false, a.bool("dry_run") != false, a.bool("allow_incomplete") == true,
                 )
                 ApiJson.encodeToJsonElement(io.github.wellnoted.batchwise.server.SwapReport.serializer(), report)
             },
@@ -1705,7 +1770,7 @@ object BatchWiseMcp {
                 required = listOf("names"),
             ) { a -> ApiJson.encodeToJsonElement(SubmitResult.serializer(), service.markNotFood(p, a.strings("names"))) },
             ToolDef(
-                "get_foods", "Look up foods by id, to check what an id really is before using it: name, category, aisle, role, and nutrition per 100 g.",
+                "get_foods", "Look up foods by id, to check what an id really is before using it: name, category, aisle, role, and nutrition per 100 g (null where the source reports nothing: such a food can't size a portion, and nutritionProblem and betterMatches say so). allergens lists only real allergens; dietTags lists what vegetarian, pescatarian, halal or no-alcohol diets avoid (red meat, pork, poultry, honey, alcohol).",
                 Domain.RECIPES, Access.READ, readOnly = true, needsFoods = true,
                 schema = { stringArray("ids", "Food ids") },
                 required = listOf("ids"),
@@ -1719,11 +1784,24 @@ object BatchWiseMcp {
                             if (f == null) { put("error", "no such food"); return@addJsonObject }
                             put("name", f.name); f.category?.let { put("category", it) }; f.storeSection?.let { put("aisle", it) }
                             put("role", f.defaultRole.name); put("source", f.source?.kind ?: "household")
+                            // A nutrient the source doesn't report is null, not 0: a 0 reads as "none" and hides that the food can't size a portion.
                             putJsonObject("per100g") {
-                                put("kcal", f.per100g.kcal); put("protein_g", f.per100g.proteinG); put("carbs_g", f.per100g.carbsTotalG); put("fat_g", f.per100g.fatG)
+                                fun nutrient(key: String, n: Nutrient, v: Double) { if (f.per100g.isKnown(n)) put(key, v) else put(key, JsonNull) }
+                                nutrient("kcal", Nutrient.KCAL, f.per100g.kcal); nutrient("protein_g", Nutrient.PROTEIN, f.per100g.proteinG)
+                                nutrient("carbs_g", Nutrient.CARBS, f.per100g.carbsTotalG); nutrient("fat_g", Nutrient.FAT, f.per100g.fatG)
+                            }
+                            FoodNutrition.problem(f)?.let { problem ->
+                                put("nutritionComplete", false)
+                                put("nutritionProblem", problem)
+                                val alt = service.nutritionAlternatives(f)
+                                if (alt.isNotEmpty()) put("betterMatches", alt.joinToString("; ") { "${it.id} (${it.name})" })
                             }
                             if (f.unitWeightsG.isNotEmpty()) putJsonObject("gramsPer") { f.unitWeightsG.forEach { (k, v) -> put(k, v) } }
-                            if (f.traits.isNotEmpty()) put("allergens", f.traits.joinToString { it.name } + if (f.traitsVerified) "" else " (unconfirmed)")
+                            // Real allergens and diet tags are separate: red meat is a diet tag (vegetarian, pescatarian), not an allergen.
+                            // Traits read from a USDA or label name are inferred until a person checks them.
+                            val allergens = FoodTrait.allergens(f.traits); val diets = FoodTrait.dietTags(f.traits)
+                            if (allergens.isNotEmpty()) put("allergens", allergens.joinToString { it.name } + if (f.traitsVerified) "" else " (inferred from the name, not checked)")
+                            if (diets.isNotEmpty()) put("dietTags", diets.joinToString { it.name } + if (f.traitsVerified) "" else " (inferred from the name, not checked)")
                         }
                     }
                 }
@@ -1737,7 +1815,7 @@ object BatchWiseMcp {
                     prop("aisle", "string", "Shopping list section, e.g. 'International', 'Canned & dry goods', 'Produce'")
                     prop("category", "string", "Category")
                     prop("role", "string", "PROTEIN, CARB, FAT, VEG, FLAVOR or FIXED")
-                    putJsonObject("grams_per") { put("type", "object"); put("description", "Weight of one count unit in grams, e.g. {\"can\": 400}") }
+                    putJsonObject("grams_per") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "number") }; put("description", "Weight of one count unit in grams, e.g. {\"can\": 400}") }
                     prop("density_g_per_ml", "number", "Grams per ml")
                 },
                 required = listOf("food_id"),
@@ -1762,7 +1840,7 @@ object BatchWiseMcp {
                 }
             },
             ToolDef(
-                "get_plan", "Planned meals between two dates (inclusive), including past days.",
+                "get_plan", "Planned meals between two dates (inclusive), including past days. A recipe made fresh lists its whole batch: when a meal uses only part of it, partOfBatch says how much and what is left over (put it back in the fridge, or plan it).",
                 Domain.PLAN, Access.READ, readOnly = true,
                 schema = {
                     prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
@@ -1771,7 +1849,15 @@ object BatchWiseMcp {
                 required = listOf("from"),
             ) { a ->
                 val from = a.str("from")
-                ApiJson.encodeToJsonElement(ListSerializer(PlanEntry.serializer()), service.plan(from, a.strOrNull("to") ?: from, scopeOf(a)))
+                val entries = service.plan(from, a.strOrNull("to") ?: from, scopeOf(a))
+                val encoded = ApiJson.encodeToJsonElement(ListSerializer(PlanEntry.serializer()), entries).jsonArray
+                // A fresh recipe lists the whole batch; a meal that uses only part of it says so and what is left.
+                JsonArray(encoded.mapIndexed { i, el ->
+                    val e = entries[i]
+                    val use = if (e.source is MealSource.FromRecipe && e.cookedOn == null) runCatching { service.portions(e).let { ep -> ep?.let(service::batchUse) } }.getOrNull() else null
+                    if (use == null || el !is JsonObject) el
+                    else JsonObject(el + ("partOfBatch" to ApiJson.encodeToJsonElement(io.github.wellnoted.batchwise.server.BatchUseView.serializer(), use)))
+                })
             },
             ToolDef(
                 "set_meal",
@@ -1864,7 +1950,7 @@ object BatchWiseMcp {
                     putJsonObject("amounts") {
                         put("type", "array")
                         put("description", "What they had of single ingredients: [{ingredient (its name, or its index from get_recipe's lines), quantity (the total they had), unit (e.g. item, slice, g)}]")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "ingredient unit", numbers = "quantity")
                     }
                 },
                 required = listOf("entry_id", "person"),
@@ -1916,7 +2002,7 @@ object BatchWiseMcp {
                     stringArray("days", "yyyy-MM-dd dates to plan (or give from and to)")
                     prop("from", "string", "yyyy-MM-dd first day"); prop("to", "string", "yyyy-MM-dd last day (default = from)")
                     stringArray("occasions", "Occasion ids to fill, e.g. ['lunch', 'dinner']")
-                    putJsonObject("people") { put("type", "object"); put("description", "Person id → the occasions they eat, e.g. {\"thomas\": [\"lunch\", \"dinner\"], \"ande\": [\"dinner\"]}") }
+                    putJsonObject("people") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "array"); putJsonObject("items") { put("type", "string") } }; put("description", "Person id → the occasions they eat, e.g. {\"thomas\": [\"lunch\", \"dinner\"], \"ande\": [\"dinner\"]}") }
                     prop("portions_per_cook", "integer", "Cook once, eat this many days (1 to 7, default 3): spreading a recipe over days is the user's choice, so set it to what they asked for. Fresh recipes are cooked every day whatever this says.")
                     prop("batch", "string", "'once' makes every pick a single cook for one day (portions_per_cook 1), 'spread' spreads each over portions_per_cook days. Leave out to use portions_per_cook as given.")
                     prop("keep_existing", "boolean", "Leave meals already planned alone and fill only empty slots (default true)")
@@ -1973,7 +2059,11 @@ object BatchWiseMcp {
                     "When the user only can't have it then (eating out, plans changed), use set_meal for what they do have instead, and the planned meal moves to a later day.",
                 Domain.PLAN, Access.PROPOSE, readOnly = false,
                 schema = { prop("entry_id", "string", "Plan entry id from get_plan") }, required = listOf("entry_id"),
-            ) { a -> submit("Remove meal", Change.DeletePlanEntry(a.str("entry_id"))) },
+            ) { a ->
+                val id = a.str("entry_id")
+                if (service.snapshot.data.plan.none { it.id == id }) throw NotFoundException("plan entry $id; get_plan lists them")
+                submit("Remove meal", Change.DeletePlanEntry(id))
+            },
             ToolDef(
                 "list_areas",
                 "The household's storage areas: id, name, type (fridge, freezer, pantry, other) and how many inventory items sit in each. Every household has at least Fridge, Freezer, Pantry and Other. " +
@@ -2037,7 +2127,7 @@ object BatchWiseMcp {
                                 "unit_size? and unit_size_unit? (one unit's size, e.g. 15 OZ per can), level? (in_stock, opened, low, out), location? (fridge, freezer, pantry, other), area? (storage area id or name, from list_areas; its type sets the location), " +
                                 "expires? (yyyy-MM-dd, only a printed or given date), restock? (a regular: list it when low or out), note?}",
                         )
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "id name food_id unit unit_size_unit level location area expires note", numbers = "amount unit_size", switches = "restock")
                     }
                     stringArray("remove_ids", "Inventory item ids to remove")
                 },
@@ -2098,7 +2188,7 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("items") {
                         put("type", "array"); put("description", "[{id, by}]: the item id (get_inventory) and units to add (positive) or take (negative)")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "id", numbers = "by")
                     }
                 },
                 required = listOf("items"),
@@ -2116,7 +2206,7 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("items") {
                         put("type", "array"); put("description", "[{id, level}]: level is in_stock, opened, low or out")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "id level")
                     }
                 },
                 required = listOf("items"),
@@ -2257,7 +2347,7 @@ object BatchWiseMcp {
                     putJsonObject("stages") {
                         put("type", "array")
                         put("description", "With kind: [{name, minDays, maxDays? (none: it carries on), location? (FRIDGE, OTHER for the counter, …), checkEveryDays?, checkFromDay?, check? (what a check is), feedEveryDays?, action? (what moving on means), instructions?}]")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name location check action instructions", whole = "minDays maxDays checkEveryDays checkFromDay feedEveryDays", numbers = "hours", switches = "optional")
                     }
                     prop("name", "string", "The batch's name (default the recipe's title or the kind)")
                     prop("amount", "number", "How much, e.g. 1 (jar). For cook-dried-beans it is the dry weight (unit G, KG, OZ or LB); it is kept in the note, and nothing is added to the inventory until finish_process says how much came out")
@@ -2344,7 +2434,7 @@ object BatchWiseMcp {
                             "[{name (may be left out with a barcode), food_id?, barcode?, count? (default 1), unit? (ITEM, CAN, … default ITEM), unit_size? and unit_size_unit? (one unit's size, e.g. 15 OZ), " +
                                 "location? (default: where it usually goes), area? (storage area id or name, from list_areas; with several areas of the location, say which), expires? (only a date printed on the pack), note?}]",
                         )
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name food_id barcode unit unit_size_unit location area expires note", numbers = "count unit_size")
                     }
                 },
                 required = listOf("items"),
@@ -2367,8 +2457,8 @@ object BatchWiseMcp {
                     val listedArea = area?.takeIf { a -> StorageAreas.list(snap.data.household).any { it.id == a.id } }
                     Purchase(
                         name = o.strOrNull("name") ?: "", foodId = o.strOrNull("food_id"), barcode = o.strOrNull("barcode"),
-                        quantity = o.num("count")?.takeIf { it > 0 }?.let { Quantity(it, unit) } ?: o.strOrNull("unit")?.let { Quantity(1.0, unit) },
-                        unitSize = o.num("unit_size")?.takeIf { it > 0 }?.let { Quantity(it, o.strOrNull("unit_size_unit")?.let(::unit) ?: MeasureUnit.G) },
+                        quantity = o.num("count")?.also { if (it <= 0) throw ToolInputException("count is more than 0; leave out items that weren't bought") }?.let { Quantity(it, unit) } ?: o.strOrNull("unit")?.let { Quantity(1.0, unit) },
+                        unitSize = o.num("unit_size")?.also { if (it <= 0) throw ToolInputException("unit_size is more than 0; leave it out if you don't know it") }?.let { Quantity(it, o.strOrNull("unit_size_unit")?.let(::unit) ?: MeasureUnit.G) },
                         location = area?.type ?: namedLocation, areaId = listedArea?.id, expires = o.strOrNull("expires"), note = o.strOrNull("note"),
                     )
                 }
@@ -2415,7 +2505,7 @@ object BatchWiseMcp {
                     prop("leftover_location", "string", "With recipe_id: fridge (default) or freezer")
                     prop("leftover_area", "string", "Storage area (id or name) for the boxed leftovers of its type, e.g. a particular freezer; its type picks fridge or freezer with recipe_id. Others go in their type's default area, and the result says so")
                     prop("date", "string", "yyyy-MM-dd it was cooked (default today)")
-                    putJsonObject("cooked_grams") { put("type", "object"); put("description", "Recipe id → weight of the finished batch in grams, to size each container and tell each person's share in grams. Only when the user gives it") }
+                    putJsonObject("cooked_grams") { put("type", "object"); putJsonObject("additionalProperties") { put("type", "number") }; put("description", "Recipe id → weight of the finished batch in grams, to size each container and tell each person's share in grams. Only when the user gives it") }
                     stringArray("whole_dish", "Recipe ids boxed as one container to cut portions from (a lasagna, a pizza, a cake) instead of a container per portion; each portion is then a share of what's left")
                     prop("apply", "boolean", "Save it (default true); false previews")
                 },
@@ -2455,7 +2545,7 @@ object BatchWiseMcp {
                 schema = { prop("apply", "boolean", "Save the links (default true); false previews") },
             ) { a -> ApiJson.encodeToJsonElement(LinkReport.serializer(), service.linkInventory(p, a.bool("apply") != false)) },
             ToolDef(
-                "build_shopping_list", "Shopping list for all meals planned between two dates (past days allowed), minus inventory, plus items added by hand (add_to_list), grouped by store and aisle.",
+                "build_shopping_list", "Shopping list for the meals planned between two dates, minus inventory, plus items added by hand (add_to_list), grouped by store and aisle. Meals on days already past are left out unless all the dates are past. A batch is bought whole with the dates it's cooked on. notes says what was left out or added for that. checked has the keys of the lines someone already bought.",
                 Domain.LISTS, Access.READ, readOnly = true, needsFoods = true,
                 schema = {
                     prop("from", "string", "yyyy-MM-dd"); prop("to", "string", "yyyy-MM-dd (default = from)")
@@ -2544,7 +2634,7 @@ object BatchWiseMcp {
                     putJsonObject("items") {
                         put("type", "array")
                         put("description", "Items: {name, quantity?, unit? (ITEM, LB, G, …; default ITEM), food_id?, store_id?, section? (aisle, e.g. 'Household'), note?, keep? (stays after it's bought, for regulars), for_date? (yyyy-MM-dd: only on lists covering that day)}")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "name unit food_id store_id section note for_date", numbers = "quantity", switches = "keep")
                     }
                     prop("trip", "string", "A trip id from get_household trips, to add the items to that party's own shopping list (the household's list never shows them). Leave out for the household's list")
                 },
@@ -2595,7 +2685,7 @@ object BatchWiseMcp {
                     putJsonObject("items") {
                         put("type", "array")
                         put("description", "{food_id, name (as sold, e.g. 'Mae Ploy Red Curry Paste 14 oz'), price_cents (for one package), package_amount?, package_unit? (OZ, LB, G, FL_OZ, ITEM…), sku?, store_id?}. For an item bought several times, give the price of one.")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "food_id name package_unit sku store_id", whole = "price_cents", numbers = "package_amount")
                     }
                 },
                 required = listOf("items"),
@@ -2753,7 +2843,7 @@ object BatchWiseMcp {
                 schema = {
                     putJsonObject("items") {
                         put("type", "array"); put("description", "Mappings: {food_id, store_id?, product?, name?, package_amount?, package_unit?, price_cents?}")
-                        putJsonObject("items") { put("type", "object") }
+                        itemFields(text = "food_id store_id product name package_unit image_url", numbers = "package_amount", whole = "price_cents", switches = "fetch_image")
                     }
                     prop("fetch_image", "boolean", "Set false to skip fetching pictures from the products' image_url (default true)")
                 },
@@ -2950,6 +3040,8 @@ object BatchWiseMcp {
                 required = listOf("food_id"),
             ) { a ->
                 val foodId = a.str("food_id")
+                // Without the food database a real food can look unknown, so then it's taken as given.
+                if (service.foodDatabaseWarning == null && service.catalog().food(foodId) == null) throw NotFoundException("food $foodId; search_foods finds ids")
                 val h = service.snapshot.data.household
                 val store = a.strOrNull("store_id")?.takeUnless { it == "none" || it == h.routing.defaultStoreId }
                 if (store != null && store != ShoppingListBuilder.HOME_STORE && h.knownStores().none { it.id == store }) {
@@ -2969,7 +3061,7 @@ object BatchWiseMcp {
                 required = listOf("substitution_id", "rating"),
             ) { a ->
                 val fb = SubstitutionFeedback(
-                    a.str("substitution_id"), SubstitutionRating.valueOf(a.str("rating").uppercase()),
+                    a.str("substitution_id"), choice<SubstitutionRating>("rating", a.str("rating")),
                     a.strOrNull("recipe_id"), by = "agent:${p.name}", note = a.strOrNull("note"),
                 )
                 submit("Rate substitution", Change.AddSubstitutionFeedback(fb))
@@ -3053,9 +3145,34 @@ object BatchWiseMcp {
 
     private fun location(s: String): StorageLocation = runCatching { parseLocation(s) }.getOrElse { throw ToolInputException(it.message ?: "bad location") }
 
-    private fun decodeRecipe(o: JsonObject): Recipe =
-        runCatching { ApiJson.decodeFromJsonElement(Recipe.serializer(), o) }
+    /** [result] with a `warnings` list added, left alone when there are none. */
+    private fun withWarnings(result: JsonElement, warnings: List<String>): JsonElement =
+        if (warnings.isEmpty() || result !is JsonObject) result
+        else JsonObject(result + ("warnings" to buildJsonArray { warnings.forEach { add(JsonPrimitive(it)) } }))
+
+    /** Ingredients of a recipe about to be saved whose foodId doesn't exist, or whose food can't size a portion, each with a fix. */
+    private fun foodWarnings(service: BatchWiseService, recipe: Recipe): List<String> {
+        val catalog = service.catalog()
+        return recipe.ingredients.mapNotNull { ing ->
+            val id = ing.foodId ?: return@mapNotNull null
+            val food = catalog.food(id)
+            when {
+                food == null -> "${ing.name}: foodId '$id' doesn't exist, so this line adds nothing to calories and macros. Find the id with search_foods."
+                FoodNutrition.problem(food) != null -> "${ing.name}: " + FoodNutrition.problem(food) + ". " +
+                    service.nutritionAlternatives(food).takeIf { it.isNotEmpty() }?.let { alt -> "Use one that reports it instead: " + alt.joinToString("; ") { "${it.id} (${it.name})" } + "." }.orEmpty()
+                else -> null
+            }
+        }
+    }
+
+    /** Refuses fields the format doesn't have: dropping an ingredient's `amount` would save the recipe without it. */
+    private fun decodeRecipe(o: JsonObject): Recipe {
+        val recipe = runCatching { ApiJson.decodeFromJsonElement(Recipe.serializer(), o) }
             .getOrElse { throw ToolInputException("recipe is not valid BatchWise JSON: ${it.message?.take(300)}") }
+        val dropped = ToolArguments.unknownFields(o, Recipe.serializer().descriptor)
+        if (dropped.isNotEmpty()) throw ToolInputException(ToolArguments.unknownRecipeFields(dropped))
+        return recipe
+    }
 
     private fun Double.round(): Double = kotlin.math.round(this * 10) / 10
 }

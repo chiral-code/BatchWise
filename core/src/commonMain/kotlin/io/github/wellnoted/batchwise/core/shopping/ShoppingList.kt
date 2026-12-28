@@ -1,6 +1,7 @@
 package io.github.wellnoted.batchwise.core.shopping
 
 import io.github.wellnoted.batchwise.core.cart.PackageCount
+import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
@@ -190,7 +191,7 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
             val section = food?.storeSection ?: group.firstNotNullOfOrNull { it.section } ?: "Other"
             val notes = group.mapNotNull { it.note?.trim()?.takeIf(String::isNotEmpty) }.distinct()
             val explicitOnly = group.any { it.explicit } && group.none { !it.explicit && it.quantity != null }
-            val name = food?.name ?: first.name
+            val name = nameOf(food, group)
             if (storeId == HOME_STORE) {
                 onHand += name
                 return@forEach
@@ -306,6 +307,23 @@ class ShoppingListBuilder(private val catalog: FoodCatalog) {
          * salt or oil. Route a food here, or map a product here, to keep it off lists.
          */
         const val HOME_STORE = "home"
+
+        /**
+         * What the list calls [food], needed by [demands]. USDA names describe a food for a nutrition table
+         * ("Beverages, coffee, brewed, prepared with tap water"), so for those it's the name the recipes and the
+         * kitchen use most, the shortest of them when they tie. Foods people named keep their name.
+         */
+        fun nameOf(food: Food?, demands: List<Demand>): String {
+            if (food == null) return demands.first().name
+            if (!food.id.startsWith("usda:")) return food.name
+            val names = demands.map { it.name.trim().replace(AS_BOUGHT, "") }.filter { it.isNotEmpty() }
+            val best = names.groupBy { it.lowercase() }.values.minWithOrNull(compareBy({ -it.size }, { it.first().length }, { it.first() }))
+                ?: return food.name
+            return best.first().replaceFirstChar { it.uppercase() }
+        }
+
+        /** How a recipe says to weigh it, which isn't part of what to buy. */
+        private val AS_BOUGHT = Regex(", (uncooked|raw)$", RegexOption.IGNORE_CASE)
 
         fun normalizeName(s: String) = s.trim().lowercase().replace(Regex("\\s+"), " ")
     }

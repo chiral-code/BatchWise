@@ -167,7 +167,21 @@ object ProductPhotos {
 /** "What can I cook?" from what's at home ([Cookability]). */
 object WhatToCook {
     /** Ready or almost ready recipes, best first. Staples kept at home never block. */
-    fun list(store: Store, catalog: FoodCatalog, today: IsoDate, limit: Int = 30): List<Cookable> {
+    fun list(store: Store, catalog: FoodCatalog, today: IsoDate, limit: Int = 30): List<Cookable> =
+        with(store, catalog, today) { recipes, pantry, recent -> Cookability.rank(recipes, pantry, recent, limit = limit) }
+
+    /** The recipes needing the fewest things, for when [list] has none. */
+    fun closest(store: Store, catalog: FoodCatalog, today: IsoDate, limit: Int = 6): List<Cookable> =
+        with(store, catalog, today) { recipes, pantry, recent -> Cookability.closest(recipes, pantry, recent, limit) }
+
+    /** "Needs 4: rice, onion, more carrots and 1 more": what a recipe that isn't ready is short of. */
+    fun needs(r: Cookable): String {
+        val named = r.missing.take(3).map { (if (it.have != null) "more " else "") + it.name.substringBefore(",").trim().lowercase() }
+        val rest = r.missing.size - named.size
+        return "Needs ${r.missing.size}: " + if (rest > 0) named.joinToString() + " and $rest more" else named.joinToString()
+    }
+
+    private fun with(store: Store, catalog: FoodCatalog, today: IsoDate, rank: (List<Recipe>, Cookability.Pantry, Set<String>) -> List<Cookable>): List<Cookable> {
         val household = store.household() ?: Household()
         val pantry = Cookability.Pantry(store.inventory(), catalog, household, store.confirmedMatches(), today)
         val recent = store.planEntries(IsoDates.plusDays(today, -Cookability.RECENT_DAYS), today)
@@ -176,7 +190,7 @@ object WhatToCook {
         val canonical = store.recipeIndex().groups.map { it.canonical.id }.toSet()
         val recipes = mutableListOf<Recipe>()
         store.forEachRecipe { if (it.id in canonical) recipes += it }
-        return Cookability.rank(recipes, pantry, recent, limit = limit)
+        return rank(recipes, pantry, recent)
     }
 }
 

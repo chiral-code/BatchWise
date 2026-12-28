@@ -64,6 +64,24 @@ class KitchenExtrasTest {
     }
 
     @Test
+    fun withNothingReadyTheClosestRecipesSayWhatTheyNeed() {
+        val (store, catalog) = setUp()
+        fun line(name: String) = RecipeIngredient(name, null, 200.0, MeasureUnit.G)
+        store.commit("Recipes", listOf(
+            Recipe("big", "Big stew", 2.0, listOf(line("Rice, white"), line("Squid"), line("Fennel"), line("Saffron"), line("Leeks"))),
+            Recipe("small", "Small stew", 2.0, listOf(line("Squid"), line("Fennel"), line("Leeks"))),
+        ).map { Change.UpsertRecipe(it) })
+        assertEquals(emptyList(), WhatToCook.list(store, catalog, today))
+        val closest = WhatToCook.closest(store, catalog, today)
+        assertEquals(listOf("small", "big"), closest.map { it.recipeId })
+        assertEquals("Needs 3: squid, fennel, leeks", WhatToCook.needs(closest[0]))
+        assertEquals("Needs 5: rice, squid, fennel and 2 more", WhatToCook.needs(closest[1]))
+        // Some at home, but too little of it.
+        val short = closest[0].copy(missing = closest[0].missing.mapIndexed { i, m -> if (i == 0) m.copy(have = "1 g") else m })
+        assertEquals("Needs 3: more squid, fennel, leeks", WhatToCook.needs(short))
+    }
+
+    @Test
     fun checkAnswersStopTheQuestion() {
         val (store, catalog) = setUp()
         store.commit("Kitchen", listOf(

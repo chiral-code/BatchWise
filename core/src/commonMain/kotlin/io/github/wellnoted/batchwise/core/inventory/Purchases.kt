@@ -1,5 +1,6 @@
 package io.github.wellnoted.batchwise.core.inventory
 
+import io.github.wellnoted.batchwise.core.food.Food
 import io.github.wellnoted.batchwise.core.food.FoodCatalog
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
@@ -111,5 +112,29 @@ object Purchases {
             item.needed != null -> Purchase(item.name, item.foodId, Quantity(1.0, MeasureUnit.ITEM), unitSize = item.needed)
             else -> Purchase(item.name, item.foodId)
         }
+    }
+
+    /** Kinds of food used a whole one at a time: these stay counted even when the pack says its weight. */
+    val COUNTED = setOf(
+        ShelfCategory.CANNED, ShelfCategory.EGGS, ShelfCategory.BREAD, ShelfCategory.YOGURT, ShelfCategory.TOFU,
+        ShelfCategory.CURED_MEAT, ShelfCategory.COOKED, ShelfCategory.LEFTOVERS,
+    )
+
+    /**
+     * A purchase of packs with a weight or volume on them, as that weight:
+     * a 24 oz bag of rice goes in as 24 oz, so using 12 oz leaves 12 oz.
+     * Things used whole ([COUNTED]) and cans stay counted. The pack size is
+     * kept, so the item can be switched back to counting packs.
+     */
+    fun byWeight(p: Purchase, catalog: FoodCatalog, matches: Map<String, String> = emptyMap(), food: Food? = null): Purchase {
+        val size = p.unitSize ?: return p
+        if (size.unit.dimension == Dimension.COUNT || size.amount <= 0) return p
+        val q = p.quantity ?: Quantity(1.0, MeasureUnit.ITEM)
+        if (q.unit.dimension != Dimension.COUNT || q.unit == MeasureUnit.CAN) return p
+        val foodId = p.foodId ?: matches[IngredientMatcher.normalizeName(p.name)]?.takeIf { it != IngredientMatcher.NOT_FOOD }
+        val f = food ?: foodId?.let(catalog::food)
+        val category = ShelfLife.categoryFor(InventoryItem("", p.name, foodId, quantity = q, unitSize = size), f)
+        if (category in COUNTED) return p
+        return p.copy(quantity = Quantity(InventoryItem.roundAmount(q.amount * size.amount), size.unit))
     }
 }

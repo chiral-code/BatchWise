@@ -5,6 +5,8 @@ import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.units.Dimension
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.core.units.Quantity
+import io.github.wellnoted.batchwise.data.RangeList
+import kotlin.math.ceil
 import kotlin.math.roundToLong
 
 /** How amounts are shown: metric (grams, millilitres) or imperial (ounces, pounds, fluid ounces). */
@@ -53,7 +55,7 @@ object Measures {
     }
 
     /**
-     * A plain amount in the chosen system, for shopping lists: weights in g/kg or
+     * A plain amount in the chosen system, for cooking steps and portions: weights in g/kg or
      * oz/lb, volumes in ml/L or fl oz. Spoons and counts stay as they are.
      */
     fun amount(q: Quantity, units: WeightUnits): String = when (q.unit.dimension) {
@@ -71,6 +73,46 @@ object Measures {
         }
         Dimension.COUNT -> AmountFormat.format(q)
     }
+
+    /**
+     * A shopping list line as it's bought: [q] in sizes that are on packages, rounded up so there's enough. Counts
+     * are whole (2 limes). Volumes of dry food show by weight, as its packages do, when [grams] says what it
+     * weighs; liquids show in cups and quarts, or ml and L. A few spoons stay spoons.
+     */
+    fun buying(q: Quantity, grams: Double?, units: WeightUnits): String {
+        if (q.unit.dimension != Dimension.VOLUME) return amount(RangeList.buyable(q), units)
+        val ml = q.amount * q.unit.toBase
+        val tbsp = ml / MeasureUnit.TBSP.toBase
+        if (tbsp < SPOONS_UNDER) return when {
+            tbsp >= 1 -> AmountFormat.format(Quantity(up(tbsp, 0.5), MeasureUnit.TBSP))
+            else -> AmountFormat.format(Quantity(up(ml / MeasureUnit.TSP.toBase, 0.25), MeasureUnit.TSP))
+        }
+        // Under an ounce (a handful of herbs) the scale says less than the cup does.
+        if (grams != null && grams >= G_PER_OZ && grams / ml < LIQUID_G_PER_ML) return weightUp(grams, units)
+        if (units == WeightUnits.GRAMS) return if (ml > 990) "${AmountFormat.decimal(up(ml / 1000, 0.1))} L" else "${up(ml, 10.0).roundToLong()} ml"
+        val cups = up(ml / MeasureUnit.CUP.toBase, 0.25)
+        // Quarts only for what is known to be a liquid: spinach is measured in cups however much there is.
+        val liquid = grams != null && grams / ml >= LIQUID_G_PER_ML
+        return if (cups > 4 && liquid) "${AmountFormat.number(up(ml / QUART_ML, 0.25), true)} qt" else AmountFormat.format(Quantity(cups, MeasureUnit.CUP))
+    }
+
+    private fun weightUp(grams: Double, units: WeightUnits): String {
+        val oz = grams / G_PER_OZ
+        return when (units) {
+            WeightUnits.GRAMS -> if (grams > 990) "${AmountFormat.decimal(up(grams / 1000, 0.1))} kg" else "${up(grams, 10.0).roundToLong()} g"
+            WeightUnits.OUNCES -> if (oz > 15.9) "${AmountFormat.decimal(up(oz / 16, 0.1))} lb" else "${AmountFormat.decimal(up(oz, 0.1))} oz"
+        }
+    }
+
+    /** [x] rounded up to a whole number of [step]s, unless it's only just past one. */
+    private fun up(x: Double, step: Double) = ceil(x / step - 0.02).coerceAtLeast(1.0) * step
+
+    /** Under this many tablespoons, about a quarter cup, a shopping list says spoons. */
+    private const val SPOONS_UNDER = 3.99
+    private const val QUART_ML = 946.352946
+
+    /** Food at least this heavy for its size is taken as a liquid: oil is 0.92 g/ml, dry lentils and rice about 0.8. */
+    private const val LIQUID_G_PER_ML = 0.88
 
     /**
      * The unit a line's amount is typed and shown in for [units]: ounces for weights and fluid ounces

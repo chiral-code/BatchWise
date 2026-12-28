@@ -7,7 +7,7 @@ import kotlin.math.round
 /**
  * The export as a formatted workbook (xlsx) that opens clean in Excel, Google Sheets and Numbers with nothing to resize
  * or colour: a plain, tasteful style with a coloured frozen header row, filters, widths sized to the content, wrapped notes,
- * real dates ("Mon 2 Nov") and real numbers, each day's rows shaded so days are easy to scan, and landscape printing that
+ * real dates ("Mon, Nov 2") and real numbers, each day's rows shaded so days are easy to scan, and landscape printing that
  * fits one page wide with the header repeated. Sheets:
  *
  * - **Meals**: one row per meal and person, with calories and macros, cooked and eaten.
@@ -133,7 +133,7 @@ object MealsWorkbook {
         val value = CellStyle(color = INK, wrap = true)
         fun row(k: String, v: String): List<Cell> = listOf(Cell.Text(k, label), Cell.Text(v, value))
         val title = CellStyle(bold = true, size = 16, color = HEADER_FILL)
-        val units = if (d.system == UnitSystem.US) "US: ounces, pounds, teaspoons, tablespoons and cups" else "Metric: grams, kilograms, millilitres and litres"
+        val units = if (d.system == UnitSystem.US) "US: ounces, pounds, teaspoons, tablespoons and cups" else "Metric: grams, kilograms, milliliters and liters"
         val eaters = d.people.joinToString(", ") { it.name }
         val rows = listOf(
             listOf<Cell>(Cell.Text("BatchWise meals and ingredients", title), Cell.Blank()),

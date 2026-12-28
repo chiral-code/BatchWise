@@ -24,9 +24,9 @@ enum class MeasureUnit(
 
     ML("ml", Dimension.VOLUME, 1.0, listOf("ml", "milliliter", "milliliters", "millilitre", "millilitres")),
     L("l", Dimension.VOLUME, 1000.0, listOf("l", "liter", "liters", "litre", "litres")),
-    TSP("tsp", Dimension.VOLUME, 4.92892159375, listOf("tsp", "teaspoon", "teaspoons")),
-    TBSP("tbsp", Dimension.VOLUME, 14.78676478125, listOf("tbsp", "tablespoon", "tablespoons", "tbs", "tbl")),
-    CUP("cup", Dimension.VOLUME, 236.5882365, listOf("cup", "cups")),
+    TSP("tsp", Dimension.VOLUME, 4.92892159375, listOf("tsp", "tsps", "teaspoon", "teaspoons")),
+    TBSP("tbsp", Dimension.VOLUME, 14.78676478125, listOf("tbsp", "tbsps", "tablespoon", "tablespoons", "tbs", "tbl")),
+    CUP("cup", Dimension.VOLUME, 236.5882365, listOf("cup", "cups", "c")),
     FL_OZ("fl oz", Dimension.VOLUME, 29.5735295625, listOf("fl oz", "floz", "fluid ounce", "fluid ounces")),
 
     ITEM("item", Dimension.COUNT, 1.0, listOf("item", "items", "whole", "each", "ea")),
@@ -47,10 +47,16 @@ enum class MeasureUnit(
         private val byAlias: Map<String, MeasureUnit> =
             entries.flatMap { u -> u.aliases.map { it to u } }.toMap()
 
-        /** Parses a unit string, an alias ("fl oz") or an enum name ("FL_OZ"). Returns null for blank input or an unknown unit. */
+        /**
+         * Parses a unit string, an alias ("fl oz") or an enum name ("FL_OZ"). Returns null for blank input or an unknown unit.
+         * Case only matters for the cookbook shorthand "T" (tablespoon) and "t" (teaspoon).
+         */
         fun parse(raw: String?): MeasureUnit? {
             if (raw == null) return null
-            val s = raw.trim().lowercase().removeSuffix(".")
+            val written = raw.trim().removeSuffix(".")
+            if (written == "T") return TBSP
+            if (written == "t") return TSP
+            val s = written.lowercase()
             if (s.isEmpty()) return null
             return byAlias[s] ?: entries.firstOrNull { it.name.equals(s, ignoreCase = true) }
         }
