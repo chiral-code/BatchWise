@@ -12,6 +12,7 @@ import io.github.wellnoted.batchwise.core.household.PlanProblem
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.requireIsoDate
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.recipe.PrepStyle
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.state.Snapshot
@@ -195,10 +196,10 @@ object ThawPlan {
         val notes = mutableListOf<String>()
         val recipes = s.library.recipes.associateBy { it.id }
         val eaten = s.data.eaten.map { it.entryId to it.personId }.toSet()
-        val start = minOf(today, from)
-        val entries = s.data.plan
-            .filter { it.date in start..to && it.date >= today && at(it.date, mealMinute(it.occasionId)) > nowAt }
+        val ahead = s.data.plan
+            .filter { it.date >= today && at(it.date, mealMinute(it.occasionId)) > nowAt }
             .sortedWith(compareBy({ it.date }, { mealMinute(it.occasionId) }, { it.id }))
+        val entries = ahead.filter { it.date <= to }
         val needs = mutableListOf<Need>()
         val fromFrozen = linkedMapOf<String, Pair<InventoryItem, MutableList<ThawMeal>>>()
         val inventory = s.data.inventory.filter { !it.inProgress }
@@ -228,26 +229,20 @@ object ThawPlan {
             }
         }
 
-        // Raw ingredients: meals still to be cooked, one batch per run of days with the same recipe, cooked on the first.
-        // A recipe made fresh is cooked on each day it's eaten, so each day is a batch of its own.
+        // Raw ingredients: meals still to be cooked, together when they're cooked on the same day. What a batch needs is
+        // needed for its first meal still to come, which is also when one whose cook day has gone by is made. It's all
+        // needed then, the portions for meals after [to] included.
+        val cookDays = CookDays.of(s.data.plan, recipes::get)
         val calc = PlanCalculator(s.data.household, recipes::get, catalog, plan = s.data.plan)
         val stock = inventory.filter { !it.isLeftover && it.level != StockLevel.OUT }
         val fridgeLeft = mutableMapOf<String, Double>()
         val frozenLeft = mutableMapOf<String, Double>()
         // Ready to eat: nothing to cook, so nothing to thaw for it.
-        val toCook = entries.filter { e ->
+        val toCook = ahead.filter { e ->
             e.cookedOn == null && e.source is MealSource.FromRecipe && e.attendees.any { (e.id to it.personId) !in eaten } &&
                 recipes[e.source.recipeId]?.prep != PrepStyle.READY_TO_EAT
         }
-        val batches = toCook.groupBy { (it.source as MealSource.FromRecipe).recipeId }.flatMap { (id, list) ->
-            val fresh = recipes[id]?.prep == PrepStyle.FRESH
-            list.fold(mutableListOf<MutableList<PlanEntry>>()) { acc, e ->
-                val last = acc.lastOrNull()?.last()
-                val joins = last != null && if (fresh) last.date == e.date else IsoDates.daysBetween(last.date, e.date) <= 1
-                if (joins) acc.last() += e else acc += mutableListOf(e)
-                acc
-            }
-        }.sortedWith(compareBy({ it.first().date }, { mealMinute(it.first().occasionId) }))
+        val batches = toCook.groupBy { it.source to cookDays[it.id] }.values.filter { it.first().date <= to }.sortedWith(compareBy({ it.first().date }, { mealMinute(it.first().occasionId) }))
         for (batch in batches) {
             val first = batch.first()
             val recipe = recipes[(first.source as MealSource.FromRecipe).recipeId]
@@ -269,11 +264,12 @@ object ThawPlan {
                 if (matching.none { it.location == StorageLocation.FREEZER }) return@forEach
                 val needGrams = food?.let { f -> group.map { f.grams(it.quantity!!) }.takeIf { gs -> gs.all { it != null } }?.sumOf { it!! } }
 
-                // What's already out of the freezer goes first. Some of an unknown amount is taken to be enough.
+                // What's already out of the freezer goes first, if it keeps until the cook. Some of an unknown amount is taken to be enough.
                 var remaining = needGrams ?: 1.0
                 for (item in matching.filter { it.location != StorageLocation.FREEZER }) {
                     if (remaining <= EPS) break
                     if (item.level == StockLevel.LOW) continue
+                    if (ShelfLife.useBy(item, catalog.food(item.foodId ?: "")).date.let { it != null && it < first.date }) continue
                     val perUnit = InventoryStock.gramsPerUnit(item, food)
                     val q = item.quantity
                     if (needGrams == null || q == null || perUnit == null) { remaining = 0.0; break }

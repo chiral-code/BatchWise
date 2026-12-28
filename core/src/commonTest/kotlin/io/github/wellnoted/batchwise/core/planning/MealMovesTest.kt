@@ -192,4 +192,15 @@ class MealMovesTest {
         val omad = s.copy(data = s.data.copy(household = s.data.household.copy(schedules = mapOf("thomas" to Schedule(byDate = mapOf(wed to "omad"))))))
         assertEquals(thu, MealMoves.place(omad, listOf(out(mon, "lunch", "thomas")), today = mon).moved.single().to.date)
     }
+
+    @Test
+    fun aMealMovedToAnotherDayLeavesItsBatch() {
+        val batch = listOf(mon, tue, wed).map { recipe(it, "dinner", burritoBowls.id, thomas.id).copy(cookOn = mon) }
+        val s = state(batch)
+        val later = s.run(MealMoves.moveToOccasion(s, batch[2].id, "dinner", fri))
+        assertNull(later.at(fri, "dinner").single().cookOn)
+        assertEquals(listOf<String?>(mon, mon), listOf(mon, tue).map { later.at(it, "dinner").single().cookOn })
+        val sameDay = s.run(MealMoves.moveToOccasion(s, batch[2].id, "lunch", wed))
+        assertEquals(mon, sameDay.at(wed, "lunch").single().cookOn, "lunch instead of dinner is still from the batch")
+    }
 }

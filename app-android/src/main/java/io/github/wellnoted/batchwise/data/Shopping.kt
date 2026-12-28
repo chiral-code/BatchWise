@@ -10,6 +10,8 @@ import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.UpcomingPrep
 import io.github.wellnoted.batchwise.core.units.Dimension
 import kotlin.math.ceil
+import io.github.wellnoted.batchwise.core.planning.CookDays
+import io.github.wellnoted.batchwise.core.planning.MealsToBuy
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.shopping.Demand
 import io.github.wellnoted.batchwise.core.shopping.ListItem
@@ -41,6 +43,12 @@ class RangeList(
     val planProblems: List<String> = emptyList(),
     /** The trip this is the list of, or null for the household's. A trip's ticks and cart sends are kept apart from the household's. */
     val tripId: String? = null,
+    /** Planned meals on these dates it doesn't buy for: already past, or part of a batch from before. */
+    val leftOut: Int = 0,
+    /** Meals after these dates it does buy for, from batches cooked on them. */
+    val after: Int = 0,
+    /** [leftOut] and [after] in words, for the assistant. */
+    val notes: List<String> = emptyList(),
 ) {
     /** Checkoffs and cart pushes are keyed by the range, and the trip for a trip's list. */
     val key: String get() = listKey(from, to, tripId)
@@ -70,9 +78,9 @@ class RangeList(
     /** Every aisle on this list plus the usual ones, for "Move to aisle". */
     fun aisles(): List<String> = (AISLES + list.items.map { it.section }).filter { it.isNotBlank() && it != "Other" }.distinct().sorted()
 
-    /** [format] shows a quantity in the phone's measurement system. */
-    fun amount(i: ListItem, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String =
-        listOfNotNull(i.needed?.let { format(buyable(it)) }?.ifEmpty { null }, pack(i)).joinToString(" → ")
+    /** [need] says how much of an item is needed, such as in the phone's measurement system. */
+    fun amount(i: ListItem, need: (ListItem) -> String? = ::exactNeed): String =
+        listOfNotNull(need(i)?.ifEmpty { null }, pack(i)).joinToString(" → ")
 
     /** "buy 2 × Great Value rice · $3.48", when the item is mapped to a product. */
     fun pack(i: ListItem): String? {
@@ -81,14 +89,14 @@ class RangeList(
         return "buy $n × ${product.name}" + (Money.itemCents(i)?.let { " · ${Money.format(it)}" } ?: "")
     }
 
-    fun asText(markdown: Boolean, format: (io.github.wellnoted.batchwise.core.units.Quantity) -> String = AmountFormat::format): String = buildString {
+    fun asText(markdown: Boolean, need: (ListItem) -> String? = ::exactNeed): String = buildString {
         appendLine(if (markdown) "# Shopping list, $from to $to" else "Shopping list, $from to $to")
         appendLine()
         grouped().forEach { (store, sections) ->
             appendLine(if (markdown) "## $store" else store.uppercase())
             sections.forEach { (section, items) ->
                 appendLine(if (markdown) "### $section" else "$section:")
-                items.forEach { i -> appendLine((if (markdown) "- [ ] " else "- ") + i.name + amount(i, format).let { if (it.isEmpty()) "" else ", $it" }) }
+                items.forEach { i -> appendLine((if (markdown) "- [ ] " else "- ") + i.name + amount(i, need).let { if (it.isEmpty()) "" else ", $it" }) }
             }
             appendLine()
         }
@@ -115,8 +123,10 @@ class RangeList(
 
         fun listKey(from: IsoDate, to: IsoDate, tripId: String? = null) = io.github.wellnoted.batchwise.core.cart.CartPushes.listKey(from, to, tripId)
 
-        /** Ticks for what's been put away after shopping, kept beside the list's own ticks. */
-        fun putAwayKey(listKey: String) = "away:$listKey"
+        fun putAwayKey(listKey: String) = io.github.wellnoted.batchwise.core.cart.CartPushes.putAwayKey(listKey)
+
+        /** What an item's recipes add up to, in the unit they use. The shopping list shows it as it's bought instead. */
+        fun exactNeed(i: ListItem): String? = i.needed?.let { AmountFormat.format(buyable(it)) }
 
         /** A need as it's bought: counted things round up to whole ones (2 limes, not 1.9). */
         fun buyable(q: Quantity): Quantity =
@@ -144,25 +154,30 @@ class RangeList(
             store: Store, catalog: AppCatalog, from: IsoDate, to: IsoDate, recipeIds: Set<String>? = null,
             /** Whose list: this phone's person's by default (their trip's, or the household's), or any one trip's. */
             scope: io.github.wellnoted.batchwise.core.household.PlanScope = store.myScope(),
+            /** Buy for the meals it would leave out too (see [MealsToBuy]). */
+            everything: Boolean = false,
+            today: IsoDate = java.time.LocalDate.now().toString(),
         ): RangeList {
             val household = store.household() ?: Household()
             // A trip's list is its own meals and its own hand-added items, away from the kitchen: nothing is taken off for what's at home,
             // and the household's hand-added items and regulars aren't on it (the same as the server's).
             val atHome = scope == io.github.wellnoted.batchwise.core.household.PlanScope.Home
-            val entries = store.scopedPlanEntries(from, to, scope)
+            val (first, last) = CookDays.window(from, to)
+            val around = store.scopedPlanEntries(first, last, scope)
+            val picked = MealsToBuy.pick(around, from, to, today, store::recipe, store.eaten(first, last).map { it.first }.toSet(), everything)
+            val leftOut = picked.leftOut.map { it.id }.toSet()
+            val entries = around.filter { it.date in from..to }
             val selected = recipeIds?.takeIf { it.isNotEmpty() }
-            // Meals already cooked took their ingredients out of the kitchen when they were cooked.
-            val uncooked = entries.filter { it.cookedOn == null }
-            val used = if (selected == null) uncooked else uncooked.filter { (it.source as? MealSource.FromRecipe)?.recipeId in selected }
+            val used = if (selected == null) picked.meals else picked.meals.filter { (it.source as? MealSource.FromRecipe)?.recipeId in selected }
             val problems = mutableListOf<PlanProblem>()
-            val calc = PlanCalculator(household, store::recipe, catalog, plan = entries)
+            val calc = PlanCalculator(household, store::recipe, catalog, plan = around)
             val extras = store.extras().filter { it.isOn(scope) && it.appliesTo(from, to) }
             // Recipes that can't be portioned come back scaled by servings (PlanProblem.ScaledByServings).
             // Extras are things to buy that no recipe needs; the builder never offsets them with inventory.
             // What's in the kitchen counts toward recipe needs; regulars that are low or out go on the list.
             val inventory = if (atHome) store.inventory() else emptyList()
             val matches = store.confirmedMatches()
-            val demands = calc.demands(used, problems) + extras.map { it.toDemand() } + InventoryStock.restockDemands(inventory, matches)
+            val demands = calc.demands(used, problems, CookDays.usedOn(around, today, store::recipe)) + extras.map { it.toDemand() } + InventoryStock.restockDemands(inventory, matches)
             val beans = HomemadeBeans.split(demands, household.homemadeBeans && atHome, catalog, UpcomingPrep.stock(inventory, matches, catalog))
             val list = ShoppingListBuilder(catalog).build(
                 beans.demands, household.routing,
@@ -171,8 +186,8 @@ class RangeList(
             // The builder lists on-hand staples by name only; give them their food and what to use from home.
             val onHand = list.onHand.toSet()
             val homeProducts = household.products.filter { it.storeId == Stores.HOME }.associateBy { it.foodId }
-            val fromHome = demands.filter { it.foodId != null }.groupBy { it.foodId!! }.mapNotNull { (foodId, ds) ->
-                val name = catalog.food(foodId)?.name ?: ds.first().name
+            val fromHome = beans.demands.filter { it.foodId != null }.groupBy { it.foodId!! }.mapNotNull { (foodId, ds) ->
+                val name = ShoppingListBuilder.nameOf(catalog.food(foodId), ds)
                 if (name !in onHand) return@mapNotNull null
                 ListItem(
                     key = foodId, name = name, foodId = foodId, storeId = Stores.HOME, section = "",
@@ -181,7 +196,7 @@ class RangeList(
             }.sortedBy { it.name.lowercase() }
             val notes = mutableListOf<String>()
             problems.forEach { p -> notes += describe(p) }
-            val recipes = entries.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapNotNull { (id, es) ->
+            val recipes = (entries.filter { it.id !in leftOut } + picked.meals).distinctBy { it.id }.groupBy { (it.source as? MealSource.FromRecipe)?.recipeId }.mapNotNull { (id, es) ->
                 val r = id?.let(store::recipe) ?: return@mapNotNull null
                 RangeRecipe(r.id, r.title, store.imagePath(r.id), es.map { it.id }.toSet())
             }.sortedBy { it.title.lowercase() }
@@ -193,7 +208,7 @@ class RangeList(
                 }
             }.distinct()
             val others = problems.filterNot { it is PlanProblem.ScaledByServings || it is PlanProblem.NutritionInDoubt }.map(::describe).distinct()
-            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, fromHome, selected, needsLinks, extras.size, others, scope.tripId)
+            return RangeList(recipes, from, to, list, notes.distinct(), household, entries.size, fromHome, selected, needsLinks, extras.size, others, scope.tripId, picked.leftOut.size, picked.after(to), picked.notes(to))
         }
     }
 }

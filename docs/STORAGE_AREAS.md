@@ -42,6 +42,13 @@ of that type is in it. Writes return `applied` or `proposed`. REST: `GET/POST /a
 An area that exists only as a pending proposal can't be named by other writes: the error says it is waiting
 for approval. A proposed removal carries its moves, so it is applied as one write.
 
+## In the app
+
+The phone's Kitchen tab has a section for each area, under the name the household gave it and in the household's
+order, with its type when the name doesn't say it. A row of area chips (empty ones too) shows one area at a time,
+prepped meals included, and combines with the category chips and the search. Areas are added, renamed and removed
+from an item's "Move…" under Manage areas. The web app lists the areas beside the items.
+
 ## Upgrading
 
 - The server must be rebuilt and restarted (new tools and change kinds). Nothing to migrate on disk: old

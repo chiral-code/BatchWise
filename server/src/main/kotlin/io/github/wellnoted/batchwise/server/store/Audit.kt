@@ -51,7 +51,6 @@ data class AuditEvent(
     val undoOf: String? = null,
     /** The device that originated the change, for sync. Null for server-side writes. */
     val deviceId: String? = null,
-    /** The ids of the device's edits this came from ([io.github.wellnoted.batchwise.core.state.SyncPart]), so none is applied twice. */
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val parts: List<String> = emptyList(),
+    /** The device's own ids for the edits in this event, so the same edits sent again aren't applied twice. */
+    val batchIds: List<String> = emptyList(),
 )

@@ -72,10 +72,19 @@ sealed interface MealSource {
     @SerialName("recipe")
     data class FromRecipe(val recipeId: String) : MealSource
 
-    /** A container already in the fridge or freezer. */
+    /**
+     * A container already in the fridge or freezer. [recipeId] is the recipe it was cooked from, kept with the meal
+     * because the container goes once it's emptied. Null for a container that isn't from a recipe, and for meals
+     * planned before it was kept. Left out of the JSON while null, so older apps see no change.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("leftover")
-    data class Leftover(val inventoryItemId: String) : MealSource
+    data class Leftover(
+        val inventoryItemId: String,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val recipeId: String? = null,
+    ) : MealSource
 
     /** Eating out, or anything not cooked from a recipe. */
     @Serializable
@@ -118,11 +127,21 @@ data class PlanEntry(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val tripId: String? = null,
+    /**
+     * The day its batch is planned to be cooked: meals of one recipe with the same day are one cook, eaten
+     * over their days. Set when a batch is planned (Create plan, or one recipe added to several days). Null
+     * for a meal planned on its own, whose cook day is worked out from the meals around it
+     * ([io.github.wellnoted.batchwise.core.planning.CookDays]). [cookedOn] says when it really was cooked.
+     * Left out of the JSON while null, so older apps see no change.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cookOn: IsoDate? = null,
 ) {
     init {
         require(weight > 0 && weight.isFinite()) { "a meal's weight is more than 0" }
         requireIsoDate(date)
         cookedOn?.let(::requireIsoDate)
+        cookOn?.let(::requireIsoDate)
     }
 
     /** Cooked ahead, so it's eaten from a container rather than straight from the pan. */
@@ -361,6 +380,20 @@ data class Household(
     val instantPotBeans: Boolean = false,
 ) {
     fun person(id: String) = people.firstOrNull { it.id == id }
+
+    /**
+     * Someone already called [name] (ignoring case and extra spaces), other than [exceptId]. Two people with one name
+     * can't be told apart in a plan or a portion list, so adding one is refused until the caller says they're someone else.
+     */
+    fun personNamed(name: String, exceptId: String? = null): Person? {
+        val wanted = name.trim().replace(Regex("\\s+"), " ")
+        return people.firstOrNull { it.id != exceptId && it.name.trim().replace(Regex("\\s+"), " ").equals(wanted, ignoreCase = true) }
+    }
+
+    /** The sentence that says why [name] can't be added as new, and what to do instead; null when nobody has that name. */
+    fun nameClashMessage(name: String): String? = personNamed(name)?.let { p ->
+        "There is already a ${p.kind.name.lowercase()} named '${p.name}' (id ${p.id}). Use that person; or, if this is someone else, give them a name that tells them apart (like '${name.trim()} B') or confirm they are a different person."
+    }
 
     /**
      * Every store the household uses: [stores], plus any store id a routing

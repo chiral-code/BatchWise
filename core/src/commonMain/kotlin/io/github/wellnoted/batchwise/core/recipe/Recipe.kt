@@ -29,6 +29,48 @@ data class ScaleBounds(val min: Double, val max: Double) {
     }
 }
 
+/**
+ * An ingredient as a person counts it in the kitchen: "2 large onions", "3
+ * cloves" of garlic, "1 lemon". [count] is for the whole recipe, like
+ * [RecipeIngredient.quantity], and scales with the portion the same way, so it
+ * never contradicts the weight shown beside it. [unit] is the singular noun
+ * phrase that follows the count ("large onion", "clove", "lemon", "10 oz bag").
+ */
+@Serializable
+data class HouseholdMeasure(val count: Double, val unit: String) {
+    init {
+        require(count > 0 && count.isFinite()) { "a household measure is more than 0" }
+        require(unit.isNotBlank()) { "a household measure needs a unit, like 'clove' or 'large onion'" }
+    }
+
+    /** This measure for [ratio] of the recipe: "about 1 large onion", "about ½ lemon", "3 cloves". */
+    fun scaled(ratio: Double): String {
+        val n = count * ratio
+        val step = when { n < 1 -> 0.25; n < 4 -> 0.5; else -> 1.0 }
+        val rounded = (kotlin.math.round(n / step) * step).let { if (it == 0.0) step else it }
+        val text = io.github.wellnoted.batchwise.core.scaling.AmountFormat.number(rounded, fractions = true)
+        val exact = kotlin.math.abs(rounded - n) < 0.05
+        return (if (exact) "" else "about ") + "$text ${if (rounded > 1) plural(unit) else unit}"
+    }
+
+    companion object {
+        /** Simple English plural of the last word, enough for kitchen nouns (onion → onions, bunch → bunches, leaf → leaves). */
+        fun plural(unit: String): String {
+            val words = unit.trimEnd().split(' ').toMutableList()
+            val w = words.last()
+            words[words.lastIndex] = when {
+                w.isEmpty() || w.last().isDigit() -> w
+                w.endsWith("leaf") -> w.dropLast(1) + "ves"
+                w.endsWith("s") || w.endsWith("x") || w.endsWith("ch") || w.endsWith("sh") -> w + "es"
+                w.endsWith("y") && w.length > 1 && w[w.length - 2] !in "aeiou" -> w.dropLast(1) + "ies"
+                else -> w + "s"
+            }
+            return words.joinToString(" ")
+        }
+    }
+}
+
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class RecipeIngredient(
     /** The display name, as written in the source. */
@@ -45,8 +87,33 @@ data class RecipeIngredient(
     val optional: Boolean = false,
     /** The line exactly as the source wrote it, kept so a bad parse can be fixed. */
     val sourceText: String? = null,
+    /**
+     * The same amount as a person counts it (2 large onions, 3 cloves), for the
+     * whole recipe. It scales with the portion and is shown beside the weight.
+     * [prep] is for preparation only ("thinly sliced"), never an amount: the
+     * amount belongs in [quantity] and here. Left out of the JSON while null.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val measure: HouseholdMeasure? = null,
+    /**
+     * The part of this line that ends up on the plate, 0 to 1. A buttermilk soak
+     * that's poured off, a marinade left in the dish, frying oil that stays in the pan: 0
+     * for all of it, 0.5 for the half of a line that goes in the dish and the
+     * half that's poured off. The whole line is still bought and measured; only
+     * the part eaten counts toward a portion's weight and its nutrients. Left
+     * out of the JSON while 1.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val eatenFraction: Double = 1.0,
 ) {
+    init {
+        require(eatenFraction in 0.0..1.0) { "eatenFraction is the part eaten, from 0 (all discarded) to 1" }
+    }
+
     val effectiveBounds: ScaleBounds get() = bounds ?: role.defaultBounds
+
+    /** True when none of this line is eaten (a soak or marinade that's poured off). */
+    val discarded: Boolean get() = eatenFraction == 0.0
 }
 
 @Serializable

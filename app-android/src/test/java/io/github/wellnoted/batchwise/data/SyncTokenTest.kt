@@ -107,4 +107,15 @@ class SyncTokenTest {
         repeat(5) { SyncToken.get(store) }
         assertEquals(1, opens)
     }
+
+    @Test
+    fun eachHouseholdOnThePhoneHasItsOwn() {
+        val (home, moms) = memoryStore() to memoryStore()
+        SyncToken.set(home, "home-token"); SyncToken.set(moms, "moms-token")
+        repeat(3) { assertEquals("home-token", SyncToken.get(home)); assertEquals("moms-token", SyncToken.get(moms)) }
+        assertEquals(2, opens, "each is decrypted once, not every time the other was asked for")
+        SyncToken.clear(moms)
+        assertNull(SyncToken.get(moms))
+        assertEquals("home-token", SyncToken.get(home))
+    }
 }

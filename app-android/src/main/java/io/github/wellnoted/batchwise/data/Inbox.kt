@@ -30,7 +30,7 @@ object Inbox {
     private const val META_READ = "inbox_read"
     private const val META_DISMISSED = "inbox_dismissed"
 
-    enum class Kind { THAW, BATCH, PREP, CHECK, NAME, PROPOSAL, CALORIES }
+    enum class Kind { THAW, BATCH, PREP, CHECK, NAME, PROPOSAL, CALORIES, UPDATE }
 
     /** Where tapping a notice goes, and what to highlight there. */
     sealed interface Target {
@@ -38,11 +38,15 @@ object Inbox {
         data class KitchenItem(val itemId: String, val check: Boolean = false) : Target
         data class Prepped(val itemId: String) : Target
         data class Batch(val itemId: String) : Target
-        data class NameThis(val name: String) : Target
+        /** The list of things to name, at [name] when it's about one of them. */
+        data class NameThis(val name: String?) : Target
         /** The Proposals screen, with [id]'s card. */
         data class Proposal(val id: String) : Target
         /** A person's profile, with "Work out my calories" open. */
         data class Calories(val personId: String) : Target
+
+        /** The Updates screen. */
+        data object Updates : Target
 
         /** The sheet for starting prep ahead of a meal (cooking beans). */
         data class Prep(val item: io.github.wellnoted.batchwise.core.inventory.UpcomingPrepItem) : Target
@@ -62,28 +66,52 @@ object Inbox {
         data class Single(val notice: Notice) : Entry
         /** [children] sit beneath [title]; each child's title is just the item, without the parent's prefix. */
         data class Group(val id: String, val kind: Kind, val title: String, val children: List<Notice>) : Entry
+        /** Several notices ([ids]) as one row, [notice], that opens a screen listing them. */
+        data class Rollup(val notice: Notice, val ids: List<String>) : Entry
     }
 
     /** Prefix [Kind.CHECK] titles carry, which the parent group supplies instead. */
     const val CHECK_PREFIX = "Quick check: "
 
+    /** Prefix [Kind.NAME] titles carry. */
+    const val NAME_PREFIX = "Name this: "
+
     /**
      * Gathers the quick checks under one "Quick check" parent, placed where the first of them was, so the
-     * panel shows the question once and the items beneath it. Everything else stays as it was.
+     * panel shows the question once and the items beneath it. Two or more things to name become one row the
+     * same way, which opens the list of them. Everything else stays as it was.
      */
     fun grouped(notices: List<Notice>): List<Entry> {
         val checks = notices.filter { it.kind == Kind.CHECK }
-        if (checks.isEmpty()) return notices.map { Entry.Single(it) }
-        val out = mutableListOf<Entry>()
-        var placed = false
-        for (n in notices) {
-            if (n.kind != Kind.CHECK) out += Entry.Single(n)
-            else if (!placed) {
-                placed = true
-                out += Entry.Group("check-group", Kind.CHECK, "Quick check", checks.map { it.copy(title = it.title.removePrefix(CHECK_PREFIX)) })
+        val names = notices.filter { it.kind == Kind.NAME }
+        return notices.mapNotNull { n ->
+            when {
+                n.kind == Kind.CHECK -> if (n !== checks.first()) null
+                else Entry.Group("check-group", Kind.CHECK, "Quick check", checks.map { it.copy(title = it.title.removePrefix(CHECK_PREFIX)) })
+                n.kind == Kind.NAME && names.size > 1 -> if (n !== names.first()) null else Entry.Rollup(toName(names), names.map { it.id })
+                else -> Entry.Single(n)
             }
         }
-        return out
+    }
+
+    private fun toName(names: List<Notice>): Notice {
+        val shown = names.take(3).joinToString { it.title.removePrefix(NAME_PREFIX) }
+        val rest = names.size - 3
+        return Notice(
+            "name-group", Kind.NAME, "${names.size} things to name",
+            shown + (if (rest > 0) " and $rest more" else "") + ". Say what each is, so shopping lists and recipes count it.",
+            Target.NameThis(null),
+        )
+    }
+
+    /**
+     * The panel's two sections: what's unread, then the rest. The things to name share a row, so they stay
+     * together: all of them are new while any is, the unread ones named first.
+     */
+    fun sections(notices: List<Notice>, read: Set<String>): Pair<List<Entry>, List<Entry>> {
+        val newName = notices.any { it.kind == Kind.NAME && it.id !in read }
+        val (new, earlier) = notices.partition { if (it.kind == Kind.NAME) newName else it.id !in read }
+        return grouped(new.filter { it.id !in read } + new.filter { it.id in read }) to grouped(earlier)
     }
 
     fun notices(store: Store, catalog: FoodCatalog, today: IsoDate, now: IsoDateTime = Thaw.now()): List<Notice> {
@@ -150,8 +178,12 @@ object Inbox {
         store.inventory().filter { it.foodId == null && !it.isLeftover && !it.processActive }
             .groupBy { IngredientMatcher.normalizeName(it.name) }.values.forEach { same ->
                 val name = same.first().name
-                out += Notice("name:${IngredientMatcher.normalizeName(name)}", Kind.NAME, "Name this: $name", "Say what it is, so shopping lists and recipes count it.", Target.NameThis(name))
+                out += Notice("name:${IngredientMatcher.normalizeName(name)}", Kind.NAME, "$NAME_PREFIX$name", "Say what it is, so shopping lists and recipes count it.", Target.NameThis(name))
             }
+        // A newer version of the app (this phone's own, like its updates).
+        io.github.wellnoted.batchwise.data.Updates.available(store)?.let { r ->
+            out += Notice("update:${r.version}", Kind.UPDATE, "BatchWise ${r.version} is available", "Update to get it. Your data is kept.", Target.Updates, dismissable = true)
+        }
         val dismissed = dismissed(store)
         return out.filter { it.id !in dismissed }
     }
@@ -209,8 +241,14 @@ object Inbox {
         store.setMeta(META_READ, AppJson.encodeToString(ListSerializer(String.serializer()), keep.sorted()))
     }
 
+    /** How many unread notices the bell shows. The things to name are one row in the panel, so they count once. */
+    fun unread(notices: List<Notice>, read: Set<String>): Int {
+        val (names, others) = notices.filter { it.id !in read }.partition { it.kind == Kind.NAME }
+        return others.size + if (names.isEmpty()) 0 else 1
+    }
+
     fun unreadCount(store: Store, catalog: FoodCatalog, today: IsoDate): Int {
         val r = read(store)
-        return notices(store, catalog, today).count { it.id !in r }
+        return unread(notices(store, catalog, today), r)
     }
 }

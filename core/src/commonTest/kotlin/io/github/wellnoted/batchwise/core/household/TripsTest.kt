@@ -189,7 +189,9 @@ class TripsTest {
         assertEquals(EnergyEstimator.tdee(body), saved.dailyKcal(), 0.001)
         assertTrue(saved.dailyKcal() in 1500.0..2600.0, "a plausible day: ${saved.dailyKcal()}")
         // Another Mariah gets her own id.
-        assertEquals("mariah-2", Trips.namedGuest(s.h, trip, "Mariah", body).id)
+        assertEquals("mariah-2", Trips.namedGuest(s.h, trip, "Mariah", body, sameNameIsSomeoneElse = true).id)
+        val refused = kotlin.test.assertFailsWith<IllegalArgumentException> { Trips.namedGuest(s.h, trip, "mariah ", body) }
+        assertTrue("already a" in refused.message!! && "mariah" in refused.message!!, refused.message)
     }
 
     @Test
@@ -280,11 +282,11 @@ class TripsTest {
         val trip = s.person("ande").tripId!!
         s = s.after(TripChanges.addGuest(s.h, trip, Trips.genericGuest(s.h, trip)))
         val eating = meal("t1", "2026-11-10", "ande", "guest-a")
-        assertEquals("everyone", CookingAudience.choose("bowl", listOf(eating), "2026-11-10", s.h)!!.label)
+        assertEquals("everyone", CookingAudience.choose("bowl", listOf(eating), "2026-11-10", s.h, { null })!!.label)
         val onlyAnde = meal("t2", "2026-11-11", "ande")
-        assertEquals("Ande's portion", CookingAudience.choose("bowl", listOf(onlyAnde), "2026-11-11", s.h)!!.label)
+        assertEquals("Ande's portion", CookingAudience.choose("bowl", listOf(onlyAnde), "2026-11-11", s.h, { null })!!.label)
         val homeDinner = meal("h1", "2026-11-12", "thomas", "bea")
-        assertEquals("everyone", CookingAudience.choose("bowl", listOf(homeDinner), "2026-11-12", s.h)!!.label, "Ande being away doesn't stop it being everyone at home")
+        assertEquals("everyone", CookingAudience.choose("bowl", listOf(homeDinner), "2026-11-12", s.h, { null })!!.label, "Ande being away doesn't stop it being everyone at home")
     }
 
     // ---- Older apps ----

@@ -37,10 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
-private val SERVER_WHEN = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
 /**
  * Approve and Dismiss for one waiting proposal, right on its card. One tap
@@ -154,7 +151,7 @@ internal fun AssistantChangesSection() {
             Column(Modifier.weight(1f)) {
                 Text(e.summary, style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "${e.actorName} · " + SERVER_WHEN.format(Instant.parse(e.at)) + (if (e.undone) " · undone" else ""),
+                    "${e.actorName} · " + Dates.at(Instant.parse(e.at)) + (if (e.undone) " · undone" else ""),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

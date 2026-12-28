@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.core.household.PortionAmounts
 import io.github.wellnoted.batchwise.core.scaling.rounded
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.planning.MealMoves
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import io.github.wellnoted.batchwise.core.state.EatenMark
@@ -42,7 +43,7 @@ object Planning {
      */
     fun saveAll(store: Store, planned: List<PlanEntry>, title: String, replacing: String? = null, today: IsoDate = LocalDate.now().toString()): Placed {
         if (planned.isEmpty()) return Placed(null, emptyList())
-        val entries = withFreeIds(store, planned, replacing)
+        val entries = CookDays.asBatch(withFreeIds(store, planned, replacing), store::recipe)
         val label = if (entries.size == 1) "${entries[0].date} ${entries[0].occasionId}" else "${entries.size} days"
         return place(store, entries, "Plan $title for $label", replacing, today)
     }
@@ -96,7 +97,7 @@ object Planning {
                 days == 0L -> "today"
                 days == 1L -> "tomorrow"
                 days in 2..6 -> d.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
-                else -> DateTimeFormatter.ofPattern("EEE d MMM").format(d)
+                else -> DateTimeFormatter.ofPattern("EEE, MMM d").format(d)
             }
         }
         return moved.joinToString(". ") { m ->
@@ -273,7 +274,7 @@ object Planning {
         }.getOrNull()?.portions?.firstOrNull() ?: return null
         val rounded = portion.solution.rounded()
         val lines = rounded.lines.mapIndexed { i, l ->
-            val kcal = l.grams?.let { g -> portion.solution.resolved.lines[i].food?.nutrientsFor(g)?.kcal } ?: 0.0
+            val kcal = l.grams?.let { g -> portion.solution.resolved.lines[i].eatenNutrients(g).kcal } ?: 0.0
             PortionLine(PortionAmounts.key(i), l.name, l.quantity, me.amounts[PortionAmounts.key(i)], kcal)
         }
         return PortionLines(lines, rounded.nutrients.kcal)

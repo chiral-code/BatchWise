@@ -16,6 +16,7 @@ import io.github.wellnoted.batchwise.server.DecisionAnswer
 import io.github.wellnoted.batchwise.server.addPurchases
 import io.github.wellnoted.batchwise.server.adjustInventory
 import io.github.wellnoted.batchwise.server.answerDecisions
+import io.github.wellnoted.batchwise.server.bought
 import io.github.wellnoted.batchwise.server.cook
 import io.github.wellnoted.batchwise.server.cookable
 import io.github.wellnoted.batchwise.server.InboxNotice
@@ -62,7 +63,10 @@ import io.github.wellnoted.batchwise.core.importing.web.WebImportResult
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseDocument
 import io.github.wellnoted.batchwise.core.interchange.BatchWiseJson
 import io.github.wellnoted.batchwise.core.recipe.Recipe
+import io.github.wellnoted.batchwise.server.BackupException
 import io.github.wellnoted.batchwise.server.BatchWiseService
+import io.github.wellnoted.batchwise.server.ListCheckBody
+import io.github.wellnoted.batchwise.server.ServerBackups
 import io.github.wellnoted.batchwise.server.Config
 import io.github.wellnoted.batchwise.server.ServerVersion
 import io.github.wellnoted.batchwise.server.ConflictException
@@ -86,6 +90,7 @@ import io.github.wellnoted.batchwise.server.BrowserSignIn
 import io.github.wellnoted.batchwise.server.TooManyAttemptsException
 import io.github.wellnoted.batchwise.server.ForbiddenException
 import io.github.wellnoted.batchwise.core.state.ProposalView
+import io.github.wellnoted.batchwise.core.state.SyncKnownRequest
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.server.NotFoundException
 import io.github.wellnoted.batchwise.core.state.Domain
@@ -347,6 +352,7 @@ fun Application.batchWiseModule(
     config: Config,
     fetcher: PageFetcher,
     assistant: AssistantService? = defaultAssistant(config),
+    backups: ServerBackups = defaultBackups(service, config),
 ) {
     val auth = TokenAuth(service, config, assistant)
     val devices = Devices(service.store)
@@ -360,6 +366,7 @@ fun Application.batchWiseModule(
         exception<NotFoundException> { call, e -> call.respondJson(HttpStatusCode.NotFound, ErrorBody(e.message ?: "not found")) }
         exception<IllegalArgumentException> { call, e -> call.respondJson(HttpStatusCode.BadRequest, ErrorBody(e.message ?: "bad request")) }
         exception<ImageRejected> { call, e -> call.respondJson(HttpStatusCode.fromValue(e.status), ErrorBody(e.message ?: "image refused")) }
+        exception<BackupException> { call, e -> call.respondJson(HttpStatusCode.fromValue(e.status), ErrorBody(e.message ?: "backup refused")) }
         exception<FetchRefusedException> { call, e -> call.respondJson(HttpStatusCode.UnprocessableEntity, ErrorBody(e.message ?: "fetch refused")) }
     }
 
@@ -571,6 +578,11 @@ fun Application.batchWiseModule(
             get("/household") {
                 service.requireRead(call.principal, Domain.HOUSEHOLD)
                 call.respondJson(HttpStatusCode.OK, service.snapshot.data.household)
+            }
+            // Out of the household, and off the meals and drinks still ahead. What they already had stays recorded.
+            delete("/household/people/{id}") {
+                requireAdmin(call.principal)
+                call.respondJson(HttpStatusCode.OK, service.removePerson(call.principal, call.parameters["id"]!!))
             }
 
             get("/recipes") {
@@ -855,7 +867,7 @@ fun Application.batchWiseModule(
                 val q = call.request.queryParameters
                 val from = q["from"] ?: service.today()
                 val result = service.shoppingList(from, q["to"] ?: from, q["subtractInventory"] != "false", service.scope(q["trip"]))
-                call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result))
+                call.respondJson(HttpStatusCode.OK, ShoppingListView.of(result) { service.bought(it) })
             }
             // Meals and ingredients as CSV for a spreadsheet: /export/meals.csv, /export/ingredients.csv or /export/totals.csv, for
             // from..to (default today) as the household at home or, with trip=<trip id>, one trip's party. units=us|metric.
@@ -897,6 +909,10 @@ fun Application.batchWiseModule(
                 val id = call.parameters["id"]!!
                 if (service.snapshot.data.extras.none { it.id == id }) throw NotFoundException("list item")
                 call.respondJson(HttpStatusCode.OK, service.submit(call.principal, "Remove an item from the list", listOf(Change.DeleteExtraItem(id))))
+            }
+            // What's checked off a list. Every phone and browser of the household shows the same.
+            post("/lists/checks") {
+                call.respondJson(HttpStatusCode.OK, service.checkOff(call.principal, call.receiveJson(ListCheckBody.serializer())))
             }
             // ---- Kroger: status, store pick, account connection and cart ----
             get("/kroger/status") {
@@ -1018,7 +1034,7 @@ fun Application.batchWiseModule(
                 requireAdmin(call.principal)
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 100
                 val undone = service.store.auditIndex.mapNotNull { it.undoOf }.toSet()
-                val events = service.store.readAudit(limit).map { AuditView.of(it, it.id in undone) }
+                val events = service.store.history(limit).map { AuditView.of(it, it.id in undone) }
                 call.respondJson(HttpStatusCode.OK, events, ListSerializer(AuditView.serializer()))
             }
             post("/audit/{id}/undo") {
@@ -1039,14 +1055,24 @@ fun Application.batchWiseModule(
             post("/sync/push") {
                 call.respondJson(HttpStatusCode.OK, service.syncPush(call.principal, call.receiveJson(SyncPush.serializer())))
             }
+            post("/sync/known") {
+                call.respondJson(HttpStatusCode.OK, service.syncKnown(call.principal, call.receiveJson(SyncKnownRequest.serializer()).ids))
+            }
         }
     }
 
     OAuthRoutes.install(this, OAuthService(service.store), config)
     WebRoutes.install(this, service, config, BrowserSignIn(service.store))
     CalendarRoutes.install(this, service, config)
+    BackupRoutes.install(this, service, backups)
     BatchWiseMcp.install(this, service, fetcher, config, images)
 }
+
+/** The household's backups, in the data directory unless `BATCHWISE_BACKUP_DIR` says elsewhere. */
+fun defaultBackups(service: BatchWiseService, config: Config) = ServerBackups(
+    service, ImageStore(config.dataDir.resolve("images"), config.maxImageBytes),
+    config.backupDir ?: config.dataDir.resolve("backups"), ownDisk = config.backupDir != null,
+)
 
 private const val IMAGE_CACHE = "private, max-age=31536000, immutable"
 

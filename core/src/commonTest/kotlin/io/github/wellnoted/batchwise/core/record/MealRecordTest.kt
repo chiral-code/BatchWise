@@ -97,6 +97,18 @@ class MealRecordTest {
     }
 
     @Test
+    fun aLeftoverMealKeepsItsRecipeAfterItsContainerIsGone() {
+        val ate = PlanEntry("d1-breakfast", "2026-10-20", "breakfast", MealSource.Leftover("gone", "bowl"), listOf(Attendee("sam")))
+        val item = MealRecords.build(
+            "sam", "2026-10-20", "2026-10-20", today = "2026-10-22", household = household, plan = listOf(ate), eaten = listOf(EatenMark(ate.id, "sam", ate.date)),
+            drinks = emptyList(), drinkCounts = emptyList(), inventory = emptyList(), recipes = recipes::get, catalog = Fixtures.catalog, generatedAt = "2026-10-26T09:00:00Z",
+        ).items().single()
+        assertEquals(recipes.getValue("bowl").title, item.name)
+        assertEquals("leftover", item.source)
+        assertTrue(item.nutrients!!.energy.value > 0)
+    }
+
+    @Test
     fun recordedAmountsAndServingsShowUp() {
         val item = record().items().single { it.date == "2026-10-20" }
         assertEquals(Measure(1.5, "servings"), item.quantity)

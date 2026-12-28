@@ -138,7 +138,7 @@ object Trips {
         val trips = ids.map { tripOf(h, it) }.distinct()
         if (trips.size <= 1) return null
         val away = ids.filter { tripOf(h, it) != null }.map { h.person(it)?.name ?: it }
-        return "${away.joinToString()} ${if (away.size == 1) "is" else "are"} travelling, so can't share a meal with people at home or on another trip. Plan the trip's meals with its own party."
+        return "${away.joinToString()} ${if (away.size == 1) "is" else "are"} traveling, so can't share a meal with people at home or on another trip. Plan the trip's meals with its own party."
     }
 
     // ---- Guests ----
@@ -166,9 +166,12 @@ object Trips {
         body: Body,
         restrictions: List<io.github.wellnoted.batchwise.core.food.Restriction> = emptyList(),
         child: Boolean = false,
+        /** True when the caller confirmed this is a different person from the one already called that. */
+        sameNameIsSomeoneElse: Boolean = false,
     ): Person {
         val clean = name.trim()
         require(clean.isNotEmpty()) { "a guest needs a name" }
+        if (!sameNameIsSomeoneElse) h.nameClashMessage(clean)?.let { throw IllegalArgumentException(it) }
         return Person(
             freePersonId(h, clean.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "guest" }),
             clean, PersonKind.FRIEND, body = body, restrictions = restrictions, child = child, tripId = tripId,

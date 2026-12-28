@@ -29,7 +29,7 @@ object TripChanges {
         require(personId != otherId) { "someone can't travel with themselves" }
         val person = member(h, personId)
         val other = member(h, otherId)
-        val target = other.tripId ?: throw IllegalArgumentException("${other.name} isn't travelling; turn travel mode on for them first")
+        val target = other.tripId ?: throw IllegalArgumentException("${other.name} isn't traveling; turn travel mode on for them first")
         if (person.tripId == target) return emptyList()
         val old = person.tripId?.let { Trips.trip(h, it) }
         val guests = old?.takeIf { it.travelers.singleOrNull()?.id == person.id }?.guests.orEmpty()
@@ -97,6 +97,6 @@ object TripChanges {
     }
 
     private fun requireTrip(h: Household, tripId: String) {
-        require(Trips.trip(h, tripId) != null) { "no trip $tripId has anyone travelling; a household member turns travel mode on first" }
+        require(Trips.trip(h, tripId) != null) { "no trip $tripId has anyone traveling; a household member turns travel mode on first" }
     }
 }

@@ -1,17 +1,21 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,8 +32,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LocalBar
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.Restaurant
-import androidx.compose.material.icons.outlined.SwapHoriz
 import io.github.wellnoted.batchwise.ui.theme.Card
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ModalBottomSheet
@@ -37,12 +39,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.DropdownMenu
 import io.github.wellnoted.batchwise.core.scaling.AmountFormat
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedIconToggleButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,11 +63,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import io.github.wellnoted.batchwise.core.household.PlannedDrink
 import io.github.wellnoted.batchwise.core.household.Water
 import io.github.wellnoted.batchwise.data.DrinkCounts
@@ -78,20 +79,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
 /**
  * One person's day: what they've eaten against their target, each planned
- * meal with Eaten and Swap, the day's drinks folded into one row, and their water.
+ * meal in a row with a check for eaten, the day's drinks folded into one row, and their water.
  */
 @Composable
 fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick: (PickTarget) -> Unit, onBatch: (String) -> Unit = {}, onBalancing: (String) -> Unit = {}, onWater: (String) -> Unit = {}) {
     val c = appContainer()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    var dateText by rememberSaveable { mutableStateOf(Dates.today().toString()) }
+    var dateText by rememberShownDate(rememberToday())
     var personId by rememberSaveable { mutableStateOf<String?>(null) }
     val date = LocalDate.parse(dateText)
     val view by rememberQuery(dateText) { PlanView.build(store, catalog, dateText, dateText) }
@@ -142,17 +142,19 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                 }
             }
             if (who != null) item {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Scrolls sideways: with more people than fit, the last chip must not be squeezed into a sliver.
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     members.forEach { p ->
                         val selected = p.id == who.id
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable { personId = p.id },
+                            modifier = Modifier.clip(RoundedCornerShape(20.dp)).selectable(selected, role = Role.RadioButton) { personId = p.id },
                         ) {
                             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Avatar(v.avatar(p.id), 24)
-                                Text(p.name, style = MaterialTheme.typography.labelLarge)
+                                Text(p.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                                if (selected) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
                             }
                         }
                     }
@@ -164,7 +166,7 @@ fun DayScreen(onAssistant: () -> Unit, onOpenEntry: (EntryView) -> Unit, onPick:
                 val drunk = day.intake(who.id)
                 val eaten = v.eatenOn(who.id, dateText) + drunk
                 val planned = v.plannedOn(who.id, dateText) + drunk
-                if (target != null) Summary(eaten.kcal, planned.kcal, target.kcal, listOf(
+                if (target != null) Summary(eaten.kcal, planned.kcal, target.kcal, date < Dates.today(), listOf(
                     Triple("Protein", eaten.proteinG, target.proteinG),
                     Triple("Fat", eaten.fatG, target.fatG),
                     Triple("Carbs", eaten.carbsTotalG, target.carbsG),
@@ -268,7 +270,7 @@ fun dayTitle(d: LocalDate): String = when (d) {
 }
 
 @Composable
-private fun Summary(eatenKcal: Double, plannedKcal: Double, targetKcal: Double, macros: List<Triple<String, Double, Double>>) {
+private fun Summary(eatenKcal: Double, plannedKcal: Double, targetKcal: Double, gone: Boolean, macros: List<Triple<String, Double, Double>>) {
     Card(Modifier.fillMaxWidth().padding(16.dp)) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             val ring = MaterialTheme.colorScheme.primary
@@ -277,8 +279,10 @@ private fun Summary(eatenKcal: Double, plannedKcal: Double, targetKcal: Double, 
                 Canvas(Modifier.fillMaxSize()) {
                     val stroke = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round)
                     drawArc(track, -90f, 360f, false, style = stroke)
-                    val sweep = if (targetKcal > 0) (eatenKcal / targetKcal).toFloat().coerceIn(0f, 1f) * 360f else 0f
-                    if (sweep > 0) drawArc(ring, -90f, sweep, false, style = stroke)
+                    fun sweep(kcal: Double) = if (targetKcal > 0) (kcal / targetKcal).toFloat().coerceIn(0f, 1f) * 360f else 0f
+                    // Planned in a lighter shade, with what's eaten drawn over it.
+                    if (sweep(plannedKcal) > 0) drawArc(ring.copy(alpha = 0.25f), -90f, sweep(plannedKcal), false, style = stroke)
+                    if (sweep(eatenKcal) > 0) drawArc(ring, -90f, sweep(eatenKcal), false, style = stroke)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("${eatenKcal.roundToInt()}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -288,12 +292,38 @@ private fun Summary(eatenKcal: Double, plannedKcal: Double, targetKcal: Double, 
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.secondary)
                     .zip(macros).forEach { (color, m) -> MacroBar(m.first, m.second, m.third, "g", color) }
-                Text("Planned today: ${plannedKcal.roundToInt()} kcal", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(plannedText(plannedKcal, targetKcal, gone), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
+/** Something to make that day, not leftovers, something bought or a meal logged by hand. */
+private val EntryView.toCook: Boolean get() = !logged && recipeId != null && !readyToEat && cookDay
+
+/** What a meal's row says after its occasion: "eaten", "logged", "cook today, 30 min" or "leftovers". Null for something ready to eat. */
+internal fun mealState(e: EntryView, eaten: Boolean, today: Boolean): String? = when {
+    e.logged -> "logged"
+    eaten -> "eaten"
+    e.toCook -> (if (today) "cook today" else "cook") + (e.prepMinutes?.let { ", $it min" } ?: "")
+    e.leftover -> "leftovers"
+    e.recipeId == null || e.readyToEat -> null
+    else -> "leftovers"
+}
+
+/** Under the day's rings: "1,925 kcal planned, 375 left to plan". A day that's gone has nothing left to plan. */
+internal fun plannedText(plannedKcal: Double, targetKcal: Double, gone: Boolean): String {
+    val planned = plannedKcal.roundToInt()
+    val left = targetKcal.roundToInt() - planned
+    return "%,d kcal planned".format(planned) + when {
+        targetKcal <= 0 || left == 0 -> ""
+        left < 0 -> ", %,d over".format(-left)
+        gone -> ""
+        else -> ", %,d left to plan".format(left)
+    }
+}
+
+/** One meal in a row: its picture, what it is, a check for eaten and the rest in a menu. Tapping it opens the recipe. */
 @Composable
 private fun MealCard(
     e: EntryView, v: PlanView, personId: String?, onOpen: () -> Unit, onEaten: (Boolean) -> Unit, onSwap: () -> Unit, onRemove: () -> Unit,
@@ -310,65 +340,56 @@ private fun MealCard(
     val label = v.household.occasionsOn(e.entry.date).firstOrNull { it.first == e.entry.occasionId }?.second ?: e.entry.occasionId
     val eaten = personId != null && v.isEaten(e, personId)
     val attending = personId != null && e.entry.attendees.any { it.personId == personId }
-    Card(onOpen, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Box {
-            Surface(Modifier.fillMaxWidth().aspectRatio(16f / 10f), color = MaterialTheme.colorScheme.surfaceVariant) {
-                if (e.imagePath != null) AsyncImage(File(e.imagePath), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else Box(contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Restaurant, null, Modifier.size(48.dp)) }
-            }
-            Surface(Modifier.padding(12.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)) {
-                Text(label + when { e.logged -> " · logged"; e.recipeId == null || e.readyToEat -> ""; e.cookDay -> " · cook"; else -> " · leftovers" }, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
-            }
-        }
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(e.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val kcal = personId?.let(e::kcalFor)
-                // Only the result: "1× · 620 kcal" or "Half of the recipe · 1,180 kcal". Tapping it opens the portion sheet.
-                val adjustable = attending && e.recipeId != null && !e.logged && !e.readyToEat
-                val portion = if (!adjustable) null else (share?.let { Planning.shareLabel(it * (scale ?: 1.0)) } ?: (AmountFormat.number(scale ?: 1.0, true) + "×"))
+    val adjustable = attending && e.recipeId != null && !e.logged && !e.readyToEat
+    Card(onOpen, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            RecipeThumb(e.imagePath, 72)
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val state = mealState(e, eaten, today = e.entry.date == Dates.today().toString())
                 Text(
-                    listOfNotNull(
-                        e.prepMinutes?.let { "$it min" },
-                        portion,
-                        kcal?.let { "%,d kcal".format(it) } ?: if (attending) "match ingredients to portion" else null,
-                    ).joinToString(" · "),
-                    // The text gives way, not the avatars.
-                    (if (adjustable) Modifier.clip(RoundedCornerShape(6.dp)).clickable { portioning = true } else Modifier).weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (adjustable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    listOfNotNull(label, state).joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+                    color = if (e.toCook && !eaten) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                AvatarStack(e.entry.attendees.map { v.avatar(it.personId) })
-            }
-            // Cooked already: how much of the batch is their portion, and grams to take once it's been weighed.
-            val store = appContainer().store
-            val units = remember { WeightUnits.of(store) }
-            personId?.let { e.batchShares[it] }?.let { share ->
-                Text(
-                    share.text { g -> Measures.weight(g, units) }.replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            if (sharing && attending) Text(
-                "Shares this meal with another: weight ${AmountFormat.number(e.entry.weight, false)}",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (attending) {
-                    if (eaten) FilledTonalButton(onClick = { onEaten(false) }) { Icon(Icons.Outlined.Check, null); Text(" Eaten") }
-                    else OutlinedButton(onClick = { onEaten(true) }) { Icon(Icons.Outlined.Check, null); Text(" Eaten") }
+                Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Only the result: "620 kcal", "930 kcal · 1½×" or "1,180 kcal · Half of the recipe". Tapping it opens the portion sheet.
+                    val kcal = personId?.let(e::kcalFor)?.let { "%,d kcal".format(it) } ?: if (attending) "match ingredients to portion" else null
+                    val portion = if (!adjustable) null else share?.let { Planning.shareLabel(it * (scale ?: 1.0)) } ?: scale?.takeIf { it != 1.0 }?.let { AmountFormat.number(it, true) + "×" }
+                    Text(
+                        listOfNotNull(kcal, portion).joinToString(" · "),
+                        // The text gives way, not the avatars.
+                        (if (adjustable) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Change the portion") { portioning = true } else Modifier).weight(1f, fill = false),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    AvatarStack(e.entry.attendees.map { v.avatar(it.personId) }, e.entry.attendees.map { v.household.person(it.personId)?.name ?: it.personId }, 20)
                 }
-                OutlinedButton(onClick = onSwap) { Icon(Icons.Outlined.SwapHoriz, null); Text(" Swap") }
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "More") }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text("Open recipe") }, onClick = { menu = false; onOpen() })
-                        DropdownMenuItem(text = { Text("Add another meal here") }, onClick = { menu = false; onAddBeside() })
-                        DropdownMenuItem(text = { Text("Move to another meal…") }, onClick = { menu = false; moving = true })
-                        if (sharing) DropdownMenuItem(text = { Text("Make it a bigger or smaller part…") }, onClick = { menu = false; weighing = true })
-                        DropdownMenuItem(text = { Text("Remove from plan") }, onClick = { menu = false; onRemove() })
-                    }
+                // Cooked already: how much of the batch is their portion, and grams to take once it's been weighed.
+                val store = appContainer().store
+                val units = remember { WeightUnits.of(store) }
+                personId?.let { e.batchShares[it] }?.let { batch ->
+                    Text(
+                        batch.text { g -> Measures.weight(g, units) }.replaceFirstChar { it.uppercase() },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (sharing && attending) Text(
+                    "Shares this meal with another: weight ${AmountFormat.number(e.entry.weight, false)}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (attending) OutlinedIconToggleButton(
+                eaten, onEaten,
+                colors = IconButtonDefaults.outlinedIconToggleButtonColors(checkedContainerColor = MaterialTheme.colorScheme.primary, checkedContentColor = MaterialTheme.colorScheme.onPrimary),
+            ) { Icon(Icons.Outlined.Check, if (eaten) "Eaten" else "Mark eaten") }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, "More") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Swap") }, onClick = { menu = false; onSwap() })
+                    if (adjustable) DropdownMenuItem(text = { Text("Change the portion…") }, onClick = { menu = false; portioning = true })
+                    DropdownMenuItem(text = { Text("Add another meal here") }, onClick = { menu = false; onAddBeside() })
+                    DropdownMenuItem(text = { Text("Move to another meal…") }, onClick = { menu = false; moving = true })
+                    if (sharing) DropdownMenuItem(text = { Text("Make it a bigger or smaller part…") }, onClick = { menu = false; weighing = true })
+                    DropdownMenuItem(text = { Text("Remove from plan") }, onClick = { menu = false; onRemove() })
                 }
             }
         }

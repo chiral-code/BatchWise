@@ -1,11 +1,9 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.food.DietRule
 import io.github.wellnoted.batchwise.core.food.Severity
@@ -19,6 +17,7 @@ import io.github.wellnoted.batchwise.core.people.CalorieWorkout
 import io.github.wellnoted.batchwise.core.people.Imperial
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.core.people.Sex
 import io.github.wellnoted.batchwise.core.planning.BalanceSettings
 import kotlin.math.roundToInt
@@ -54,16 +53,16 @@ private fun describe(p: MacroProfile): String {
 }
 
 @Composable
-fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router, me: WebMe) {
+fun SettingsScreen(model: SettingsModel, products: ProductsModel, backup: BackupModel, router: Router, me: WebMe) {
     val tab = SettingsTab.of(router.sub)
-    LaunchedEffect(Unit) { model.load() }
+    LoadEffect(Unit) { model.load() }
     Div(attrs = { classes("page-head") }) { H1(attrs = { classes("grow") }) { Text("Settings") } }
     Div(attrs = { classes("row", "tabs") }) {
         SettingsTab.entries.forEach { t ->
             Button(attrs = { classes("chip"); if (tab == t) classes("on"); onClick { router.go(Place.Settings, t.path) } }) { Text(t.label) }
         }
     }
-    LaunchedEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
+    LoadEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
     model.note?.let { Div(attrs = { classes("banner") }) { Text(it) } }
     model.error?.let { msg ->
         Div(attrs = { classes("banner", "error", "row") }) {
@@ -82,6 +81,7 @@ fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router
         SettingsTab.STORES -> StoresTab(model, h)
         SettingsTab.PRODUCTS -> ProductsTab(products, h)
         SettingsTab.DEVICES -> DevicesTab(model, h, me)
+        SettingsTab.BACKUP -> BackupTab(backup)
     }
 }
 
@@ -89,7 +89,7 @@ fun SettingsScreen(model: SettingsModel, products: ProductsModel, router: Router
 
 @Composable
 private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var editing by remember { mutableStateOf<PersonDraft?>(null) }
     var removing by remember { mutableStateOf<Person?>(null) }
     var travelling by remember { mutableStateOf<String?>(null) }
@@ -120,7 +120,7 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
                                 if (p.restrictions.isNotEmpty()) add(p.restrictions.joinToString { it.rule.name })
                                 if (p.balancing.enabled) add("balancing on")
                                 if (p.child) add("child")
-                                if (p.tripId != null) add(if (p.kind == PersonKind.MEMBER) "travelling" else "on a trip")
+                                if (p.tripId != null) add(if (p.kind == PersonKind.MEMBER) "traveling" else "on a trip")
                             }.joinToString(" · "))
                         }
                     }
@@ -135,9 +135,12 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
     travelling?.let { id -> if (h.person(id) != null) TripDialog(model, h, id, onClose = { travelling = null }, onAddGuest = { trip -> backToTravel = travelling; travelling = null; editing = PersonDraft(null, kind = PersonKind.FRIEND, tripId = trip) }) }
     removing?.let { p ->
         Dialog("Remove ${p.name}?", { removing = null }) {
-            P { Text("${p.name} comes off the household. Meals already planned keep their records, and History can undo it.") }
+            val whyNot = PeopleChanges.whyNot(h, p.id)
+            P { Text(whyNot ?: "${p.name} comes off the household and off meals from today on. Meals planned only for them are removed. What they already ate stays in the record, and History can undo it.") }
+            if (whyNot == null) P(attrs = { classes("muted", "small") }) { Text("Any phone or browser of theirs stays signed in until you remove it under Devices.") }
+            model.error?.let { P(attrs = { classes("error") }) { Text(it) } }
             Div(attrs = { classes("row") }) {
-                Button(attrs = { classes("btn"); if (model.busy) disabled(); onClick { scope.launch { if (model.removePerson(p)) removing = null } } }) { Text("Remove") }
+                Button(attrs = { classes("btn"); if (model.busy || whyNot != null) disabled(); onClick { scope.launch { if (model.removePerson(p)) removing = null } } }) { Text("Remove") }
                 Button(attrs = { classes("btn", "text"); onClick { removing = null } }) { Text("Cancel") }
             }
         }
@@ -152,7 +155,7 @@ private fun PeopleTab(model: SettingsModel, h: Household, me: WebMe) {
  */
 @Composable
 private fun TripDialog(model: SettingsModel, h: Household, personId: String, onClose: () -> Unit, onAddGuest: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val p = h.person(personId) ?: return
     val tripId = p.tripId
     val trip = tripId?.let { Trips.trip(h, it) }
@@ -162,7 +165,7 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
         }
         Div(attrs = { classes("row") }) {
             Button(attrs = { classes("chip"); if (tripId == null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, false) } } }) { Text("At home") }
-            Button(attrs = { classes("chip"); if (tripId != null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, true) } } }) { Text("Travelling") }
+            Button(attrs = { classes("chip"); if (tripId != null) classes("on"); if (model.busy) disabled(); onClick { scope.launch { model.setTravel(p, true) } } }) { Text("Traveling") }
         }
         if (trip != null && trip.travelers.singleOrNull()?.id == p.id && trip.guests.isNotEmpty()) {
             P(attrs = { classes("small", "muted") }) {
@@ -170,11 +173,11 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
             }
         }
         if (trip != null) {
-            H3 { Text("Travelling with") }
+            H3 { Text("Traveling with") }
             val companions = Trips.companions(h, p.id)
             val joinable = Trips.joinable(h, p.id)
             if (companions.isEmpty() && joinable.isEmpty()) {
-                P(attrs = { classes("small", "muted") }) { Text("Nobody else has travel mode on. When they do, you can say you're travelling together.") }
+                P(attrs = { classes("small", "muted") }) { Text("Nobody else has travel mode on. When they do, you can say you're traveling together.") }
             } else {
                 Div(attrs = { classes("row") }) {
                     companions.forEach { c ->
@@ -216,7 +219,7 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
             }
             val saved = h.people.filter { it.kind == PersonKind.FRIEND && it.tripId == null }
             if (saved.isNotEmpty()) {
-                P(attrs = { classes("small", "muted") }) { Text("Or bring someone you've travelled with before:") }
+                P(attrs = { classes("small", "muted") }) { Text("Or bring someone you've traveled with before:") }
                 Div(attrs = { classes("row") }) {
                     saved.forEach { f ->
                         Button(attrs = { classes("chip"); if (model.busy) disabled(); onClick { scope.launch { tripId?.let { model.addSavedGuest(it, f) } } } }) { Text(f.name) }
@@ -231,7 +234,7 @@ private fun TripDialog(model: SettingsModel, h: Household, personId: String, onC
 
 @Composable
 private fun PersonDialog(model: SettingsModel, h: Household, start: PersonDraft, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var d by remember { mutableStateOf(start) }
     var workingOut by remember { mutableStateOf(false) }
     val guestOnTrip = start.id == null && start.tripId != null
@@ -409,7 +412,7 @@ private fun WorkOutDialog(d: PersonDraft, onUse: (io.github.wellnoted.batchwise.
 
 @Composable
 private fun HouseholdTab(model: SettingsModel, h: Household, me: WebMe) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var zone by remember(h.timeZone) { mutableStateOf(h.timeZone ?: "") }
     var dislikes by remember(h.dislikes) { mutableStateOf(h.dislikes.joinToString(", ")) }
     val browserZone = js("Intl.DateTimeFormat().resolvedOptions().timeZone") as? String
@@ -533,7 +536,7 @@ private fun ExportCard(h: Household, me: WebMe) {
 
 @Composable
 private fun StoresTab(model: SettingsModel, h: Household) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var newStore by remember { mutableStateOf("") }
     var newCat by remember { mutableStateOf("") }
     var newEmoji by remember { mutableStateOf("") }
@@ -590,7 +593,7 @@ private fun StoresTab(model: SettingsModel, h: Household) {
 
 @Composable
 private fun MissingStoreRow(model: SettingsModel, id: String) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember(id) { mutableStateOf(id.replace('-', ' ').replaceFirstChar { it.uppercase() }) }
     Div(attrs = { classes("row") }) {
         Span(attrs = { classes("chip") }) { Text(id) }
@@ -601,7 +604,7 @@ private fun MissingStoreRow(model: SettingsModel, id: String) {
 
 @Composable
 private fun CategoryRow(model: SettingsModel, c: StoreCategoryDef, first: Boolean, last: Boolean) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember(c) { mutableStateOf(c.name) }
     var emoji by remember(c) { mutableStateOf(c.emoji) }
     Li(attrs = { if (c.hidden) classes("hidden-cat") }) {
@@ -624,9 +627,9 @@ private fun CategoryRow(model: SettingsModel, c: StoreCategoryDef, first: Boolea
 
 @Composable
 private fun ProductsTab(model: ProductsModel, h: Household) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { model.load() }
-    LaunchedEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
+    val scope = rememberScreenScope()
+    LoadEffect(Unit) { model.load() }
+    LoadEffect(model.note) { if (model.note != null) { kotlinx.coroutines.delay(3000); model.note = null } }
     P(attrs = { classes("small", "muted") }) {
         Text("Foods your recipes use that have no product at the store they're bought from, most-planned first. A product sets the package size for the list, the price, and what goes in the cart.")
     }
@@ -704,8 +707,8 @@ private fun ProductsTab(model: ProductsModel, h: Household) {
 
 @Composable
 private fun DevicesTab(model: SettingsModel, h: Household, me: WebMe) {
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { model.loadDevices() }
+    val scope = rememberScreenScope()
+    LoadEffect(Unit) { model.loadDevices() }
     var person by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<String?>(null) }
     var renameTo by remember { mutableStateOf("") }

@@ -21,7 +21,33 @@ class UnitsAndErrorsTest {
     }
 
     @Test
-    fun shoppingAmountsFollowTheChosenSystem() {
+    fun theShoppingListSaysWhatToBuy() {
+        fun us(n: Double, u: MeasureUnit, grams: Double? = null) = Measures.buying(Quantity(n, u), grams, WeightUnits.OUNCES)
+        fun metric(n: Double, u: MeasureUnit, grams: Double? = null) = Measures.buying(Quantity(n, u), grams, WeightUnits.GRAMS)
+        // Oil: 13⅝ tbsp is a little over ¾ cup.
+        assertEquals("1 cup", us(13.625, MeasureUnit.TBSP, 185.0))
+        assertEquals("210 ml", metric(13.625, MeasureUnit.TBSP, 185.0))
+        // Broth comes by the quart.
+        assertEquals("3¾ qt", us(14.2, MeasureUnit.CUP, 3400.0))
+        assertEquals("3.4 L", metric(14.2, MeasureUnit.CUP, 3400.0))
+        // Lentils come by weight.
+        assertEquals("1.9 lb", us(4.4, MeasureUnit.CUP, 845.0))
+        assertEquals("850 g", metric(4.4, MeasureUnit.CUP, 845.0))
+        // Never less than what's needed.
+        assertEquals("1¼ cups", us(1.1, MeasureUnit.CUP))
+        assertEquals("1 cup", us(1.0, MeasureUnit.CUP), "an exact amount isn't pushed up")
+        // A few spoons, and herbs too light to weigh, stay as they're measured.
+        assertEquals("1½ tsp", us(1.4, MeasureUnit.TSP, 4.0))
+        assertEquals("2½ tbsp", us(2.2, MeasureUnit.TBSP, 20.0))
+        assertEquals("½ cup", us(0.5, MeasureUnit.CUP, 8.0))
+        // What isn't known to be a liquid stays in cups.
+        assertEquals("6 cups", us(6.0, MeasureUnit.CUP))
+        assertEquals("2", us(1.9, MeasureUnit.ITEM))
+        assertEquals("1.1 lb", us(500.0, MeasureUnit.G, 500.0))
+    }
+
+    @Test
+    fun amountsFollowTheChosenSystem() {
         assertEquals("1.1 lb", Measures.amount(Quantity(500.0, MeasureUnit.G), WeightUnits.OUNCES))
         assertEquals("1 kg", Measures.amount(Quantity(1000.0, MeasureUnit.G), WeightUnits.GRAMS))
         assertEquals("454 g", Measures.amount(Quantity(1.0, MeasureUnit.LB), WeightUnits.GRAMS))

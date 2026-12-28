@@ -1,11 +1,9 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.StockLevel
 import io.github.wellnoted.batchwise.core.inventory.Purchase
@@ -34,11 +32,10 @@ import org.w3c.dom.HTMLInputElement
 /** Kitchen: storage areas beside their items, and what's soon, cookable or being made. */
 @Composable
 fun KitchenScreen(model: KitchenModel, router: Router) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var puttingAway by remember { mutableStateOf(false) }
     var addingArea by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { model.load() }
-    LaunchedEffect(model.note) { if (model.note != null) { delay(3000); model.note = null } }
+    LoadEffect(Unit) { model.load() }
 
     Div(attrs = { classes("page-head") }) {
         H1(attrs = { classes("grow") }) { Text("Kitchen") }
@@ -50,7 +47,7 @@ fun KitchenScreen(model: KitchenModel, router: Router) {
             Button(attrs = { classes("chip"); if (model.view == v) classes("on"); onClick { scope.launch { model.show(v) } } }) { Text(v.label) }
         }
     }
-    model.note?.let { Div(attrs = { classes("banner") }) { Text(it) } }
+    ActionBanner(model.last, model.busy) { model.undo() }
     model.error?.let { msg ->
         Div(attrs = { classes("banner", "error", "row") }) {
             Span(attrs = { classes("grow") }) { Text(msg) }
@@ -108,7 +105,7 @@ private fun AreaList(model: KitchenModel) {
 
 @Composable
 private fun ItemRow(model: KitchenModel, item: KitchenItem) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var confirmRemove by remember(item.id) { mutableStateOf(false) }
     Li(attrs = { classes("item"); if (item.level == StockLevel.OUT) classes("out") }) {
         if (item.photoUrl != null) {
@@ -206,11 +203,12 @@ private fun CookableList(model: KitchenModel, router: Router) {
 
 @Composable
 private fun BatchList(model: KitchenModel) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     val list = model.processes ?: run { P(attrs = { classes("muted") }) { Text("Loading…") }; return }
     if (list.isEmpty()) { P(attrs = { classes("muted") }) { Text("Nothing's being made right now. Start ferments and other batches on the phone for now.") }; return }
     Div(attrs = { classes("grid") }) {
         list.forEach { p ->
+            var discarding by remember(p.itemId) { mutableStateOf(false) }
             Div(attrs = { classes("card", "stack") }) {
                 H3 { Text(p.name) }
                 P(attrs = { classes("small") }) { Text("${p.stage} · stage ${p.stageIndex + 1} of ${p.stages} · day ${p.day} of ${p.minDays}${p.maxDays?.let { "–$it" } ?: ""}") }
@@ -219,10 +217,15 @@ private fun BatchList(model: KitchenModel) {
                     p.readyToMoveOn -> P(attrs = { classes("small") }) { Text("Ready for the next stage") }
                     p.pastLongest -> P(attrs = { classes("small", "error") }) { Text("Past its longest time") }
                 }
-                Div(attrs = { classes("row") }) {
+                // The phone's question, before a batch weeks in the making goes on one click.
+                if (discarding) Div(attrs = { classes("row") }) {
+                    P(attrs = { classes("grow") }) { Text("Discard ${p.name}?") }
+                    Button(attrs = { classes("btn", "danger"); if (model.busy) disabled(); onClick { discarding = false; scope.launch { model.process(p, "discard") } } }) { Text("Discard") }
+                    Button(attrs = { classes("btn", "text"); onClick { discarding = false } }) { Text("Keep it") }
+                } else Div(attrs = { classes("row") }) {
                     p.nextStage?.let { next -> Button(attrs = { classes("btn", "tonal"); if (model.busy) disabled(); onClick { scope.launch { model.process(p, "advance") } } }) { Text("On to $next") } }
                     if (p.nextStage == null) Button(attrs = { classes("btn", "tonal"); if (model.busy) disabled(); onClick { scope.launch { model.process(p, "finish") } } }) { Text("Finish") }
-                    Button(attrs = { classes("btn", "text"); if (model.busy) disabled(); onClick { scope.launch { model.process(p, "discard") } } }) { Text("Discard") }
+                    Button(attrs = { classes("btn", "text"); if (model.busy) disabled(); onClick { discarding = true } }) { Text("Discard") }
                 }
             }
         }
@@ -234,7 +237,7 @@ private data class ShopLine(val name: String = "", val count: String = "1", val 
 
 @Composable
 private fun PutAwayDialog(model: KitchenModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var lines by remember { mutableStateOf(listOf(ShopLine(), ShopLine(), ShopLine())) }
     var code by remember { mutableStateOf("") }
     var codeNote by remember { mutableStateOf<String?>(null) }
@@ -301,7 +304,7 @@ private fun PutAwayDialog(model: KitchenModel, onClose: () -> Unit) {
 
 @Composable
 private fun AddAreaDialog(model: KitchenModel, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf("freezer") }
     Dialog("Add a storage area", onClose) {

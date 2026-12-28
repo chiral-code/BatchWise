@@ -30,6 +30,7 @@ import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.Leftovers
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.inventory.Purchases
+import io.github.wellnoted.batchwise.core.shopping.ListItem
 import io.github.wellnoted.batchwise.core.inventory.ShelfLife
 import io.github.wellnoted.batchwise.core.inventory.ThawPlan
 import io.github.wellnoted.batchwise.core.inventory.ThawSchedule
@@ -374,6 +375,9 @@ data class PurchaseResult(
     val notes: List<String>,
     val result: SubmitResult,
 )
+
+/** A shopping-list line as something bought, in the amount the phone records for it: a bag of rice by its weight, cans by the can. */
+fun BatchWiseService.bought(line: ListItem): Purchase = snapshot.let { Purchases.byWeight(Purchases.fromListItem(line), catalog(it), it.data.ingredientMatches) }
 
 /**
  * Puts purchases away as one change ("I just bought…", a scanned barcode, a

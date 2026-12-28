@@ -1,10 +1,16 @@
 package io.github.wellnoted.batchwise.data
 
+import io.github.wellnoted.batchwise.core.backup.BackupEntry
+import io.github.wellnoted.batchwise.core.backup.BackupOffer
+import io.github.wellnoted.batchwise.core.backup.RestoreDone
 import io.github.wellnoted.batchwise.core.state.ProposalView
 import io.github.wellnoted.batchwise.core.state.SyncBatch
-import io.github.wellnoted.batchwise.core.state.SyncPart
 import io.github.wellnoted.batchwise.core.state.SyncChanges
+import io.github.wellnoted.batchwise.core.state.SyncKnown
+import io.github.wellnoted.batchwise.core.state.SyncKnownRequest
+import io.github.wellnoted.batchwise.core.state.SyncPart
 import io.github.wellnoted.batchwise.core.state.SyncPhotos
+import io.github.wellnoted.batchwise.core.state.SyncPosition
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.state.SyncPushResult
 import io.github.wellnoted.batchwise.core.state.SyncSnapshot
@@ -33,11 +39,16 @@ interface SyncTransport {
     fun get(path: String): String
     fun post(path: String, body: String): String
 
+    fun delete(path: String): String = throw UnsupportedOperationException("this transport can't delete")
+
     /** The raw bytes of [path], e.g. a recipe photo. */
     fun getBytes(path: String): ByteArray = throw UnsupportedOperationException("this transport can't download files")
 
     /** Sends [body] as the request body of a PUT to [path] with the given content type, e.g. a recipe photo. */
     fun putBytes(path: String, contentType: String, body: ByteArray): String = throw UnsupportedOperationException("this transport can't upload files")
+
+    /** POSTs [file] to [path] a piece at a time, however large it is. [progress] hears how many of its bytes have gone. */
+    fun postFile(path: String, contentType: String, file: File, progress: (Long) -> Unit = {}): String = throw UnsupportedOperationException("this transport can't upload files")
 }
 
 class SyncHttpException(val code: Int, message: String) : IOException(message)
@@ -74,14 +85,34 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
 
     override fun get(path: String) = request("GET", path, null).toString(Charsets.UTF_8)
     override fun post(path: String, body: String) = request("POST", path, body).toString(Charsets.UTF_8)
+    override fun delete(path: String) = request("DELETE", path, null).toString(Charsets.UTF_8)
     override fun getBytes(path: String) = request("GET", path, null, "image/*,*/*", MAX_DOWNLOAD_BYTES)
     override fun putBytes(path: String, contentType: String, body: ByteArray) =
-        exchange("PUT", path, body, "application/json", contentType).toString(Charsets.UTF_8)
+        exchange("PUT", path, Body(body), "application/json", contentType).toString(Charsets.UTF_8)
+    override fun postFile(path: String, contentType: String, file: File, progress: (Long) -> Unit) =
+        exchange("POST", path, Body(file.length()) { out -> file.inputStream().use { it.copyTo(out, progress) } }, "application/json", contentType).toString(Charsets.UTF_8)
+
+    /** What a request sends: its length, and how to write it (again, if the request is tried again). */
+    private class Body(val length: Long, val write: (java.io.OutputStream) -> Unit) {
+        constructor(bytes: ByteArray) : this(bytes.size.toLong(), { it.write(bytes) })
+    }
+
+    private fun java.io.InputStream.copyTo(out: java.io.OutputStream, progress: (Long) -> Unit) {
+        val buf = ByteArray(64 * 1024)
+        var sent = 0L
+        while (true) {
+            val n = read(buf)
+            if (n < 0) return
+            out.write(buf, 0, n)
+            sent += n
+            progress(sent)
+        }
+    }
 
     private fun request(method: String, path: String, body: String?, accept: String = "application/json", maxBytes: Int = Int.MAX_VALUE): ByteArray =
-        exchange(method, path, body?.toByteArray(Charsets.UTF_8), accept, "application/json; charset=utf-8", maxBytes)
+        exchange(method, path, body?.let { Body(it.toByteArray(Charsets.UTF_8)) }, accept, "application/json; charset=utf-8", maxBytes)
 
-    private fun exchange(method: String, path: String, body: ByteArray?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray = try {
+    private fun exchange(method: String, path: String, body: Body?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray = try {
         // A name lookup through a VPN's DNS (Tailscale's) sometimes fails once and works a moment later: try again before giving up.
         var attempt = 0
         while (true) {
@@ -99,7 +130,7 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
         throw IOException("${describeTarget(base)}: ${e.message ?: e::class.simpleName}", e)
     }
 
-    private fun exchangeOnce(method: String, path: String, body: ByteArray?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray {
+    private fun exchangeOnce(method: String, path: String, body: Body?, accept: String, contentType: String, maxBytes: Int = Int.MAX_VALUE): ByteArray {
         val c = URL(base + path).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
@@ -110,8 +141,8 @@ class HttpTransport(baseUrl: String, private val token: String, private val read
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", contentType)
-                c.setFixedLengthStreamingMode(body.size)
-                c.outputStream.use { it.write(body) }
+                c.setFixedLengthStreamingMode(body.length)
+                c.outputStream.use(body.write)
             }
             val code = c.responseCode
             // A download bigger than the cap is refused before it is read, so one huge photo can't use up the phone's memory.
@@ -194,6 +225,7 @@ class SyncClient(
     fun sync(now: () -> String = { java.time.Instant.now().toString() }, photoBudgetMs: Long = QUICK_DOWNLOAD_BUDGET_MS): SyncReport {
         val report = syncOnce(now)
         refreshHealth(); refreshProposals(); downloadPhotos(photoBudgetMs)
+        if (!store.meta(META_GIVE_BACK).isNullOrBlank()) giveBackPhotos()
         // Photos only this phone has go up, and their pointers with them in the same sync.
         return if (shareLocalPhotos() > 0 && !report.tookSnapshot) {
             val after = syncOnce(now)
@@ -201,6 +233,12 @@ class SyncClient(
                 skippedOwnEvents = report.skippedOwnEvents + after.skippedOwnEvents, conflicts = report.conflicts + after.conflicts)
         } else report
     }
+
+    /** Just the household's records, both ways: quick enough to run every few seconds while people shop from the same list. */
+    fun syncRecords(now: () -> String = { java.time.Instant.now().toString() }): SyncReport = syncOnce(now)
+
+    /** Tells the server to forget this phone's token. */
+    fun signOut() { transport.delete("/devices/$deviceId") }
 
     /**
      * Uploads the recipe photos that exist only on this phone (picked or taken here, imported
@@ -316,76 +354,155 @@ class SyncClient(
         store.setMeta(META_WARNINGS, AppJson.encodeToString(ListSerializer(String.serializer()), health.warnings))
     }
 
-    private fun syncOnce(now: () -> String): SyncReport {
+    /** One sync of a household at a time: two that overlap would both send the same edits, and count them twice. */
+    private fun syncOnce(now: () -> String): SyncReport = synchronized(store.syncing) { exchange(now) }
+
+    private fun exchange(now: () -> String): SyncReport {
         var lastSeq = store.meta(META_LAST_SEQ)?.toLongOrNull()
         val takeSnapshot = lastSeq == null && store.isEmpty()
-        // Eaten marks from before they synced go up with this push, unless the server's state replaces this phone's.
-        if (!takeSnapshot) store.shareLocalEaten()
+        // Eaten marks and check-offs from before they synced go up with this push, unless the server's state replaces this phone's.
+        if (!takeSnapshot) { store.shareLocalEaten(); store.shareLocalChecks() }
         if (takeSnapshot) {
             val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
-            store.replaceWith(Snapshot(snap.library, snap.data))
-            store.setMeta(META_LAST_SEQ, snap.seq.toString())
+            store.atomically {
+                store.replaceWith(Snapshot(snap.library, snap.data))
+                savePosition(snap)
+            }
             return SyncReport(now(), tookSnapshot = true, lastSeq = snap.seq)
         }
         lastSeq = lastSeq ?: 0
         val conflicts = mutableListOf<String>()
+        val history = if (lastSeq!! > 0) historyAt(lastSeq!!) else History.SAME
+        // Set while this phone has to take the server's state again, once its own changes are there.
+        var startOver = history == History.RESTORED
+        when (history) {
+            History.SAME -> Unit
+            History.RESTORED -> {
+                val again = backToOutbox()
+                lastSeq = again.commonSeq
+                conflicts += "The server was put back to an earlier state." +
+                    if (again.batches == 0) "" else " ${again.batches} change${if (again.batches == 1) "" else "s"} it had lost ${if (again.batches == 1) "was" else "were"} sent again."
+            }
+            History.ANOTHER -> {
+                startFresh()
+                lastSeq = 0
+                conflicts += "This isn't the server this phone synced with before. What it has was added here. What only this phone has stays on this phone."
+            }
+            History.EMPTY -> {
+                store.atomically { startFresh(); copyHousehold() }
+                giveBackPhotos()
+                lastSeq = 0
+                conflicts += "The server was empty, so this phone's household was copied to it."
+            }
+        }
         var pushed = 0
         var pulled = 0
         var skipped = 0
         val unknownKinds = mutableListOf<String>()
-        // Batches the server refused to read because of a kind it doesn't know. They stay queued, unsent and unmarked, and are tried again next sync.
+        // Batches the server refused. They stay queued, unmarked, and are tried again next sync, as edits made after [heldSince].
         val held = linkedSetOf<Long>()
         // Events with a change this phone couldn't apply, by summary.
         val failed = mutableListOf<String>()
+        val heldSince = heldSince().toMutableMap()
+        val done = hashSetOf<Long>()
         fun report(): SyncReport {
             if (unknownKinds.isNotEmpty()) {
                 conflicts += "${unknownKinds.size} change(s) from a newer version of BatchWise were skipped (${unknownKinds.distinct().joinToString()}). Update the app to get them."
             }
             if (held.isNotEmpty()) {
-                conflicts += "${held.size} change batch(es) are waiting on this phone because they hold a change the server doesn't know yet. They stay queued and go out once the server or the app is updated."
+                conflicts += "${held.size} change${if (held.size == 1) " is" else "s are"} waiting on this phone because the server couldn't take ${if (held.size == 1) "it" else "them"}. Update the server to send ${if (held.size == 1) "it" else "them"}."
             }
             if (failed.isNotEmpty()) {
                 conflicts += "${failed.size} change(s) from the server couldn't be applied on this phone (${failed.distinct().joinToString { "“$it”" }.take(200)}). The rest were."
             }
             return SyncReport(now(), false, pushed, pulled, skipped, lastSeq!!, conflicts, heldBatches = held.size)
         }
-        fun push(groups: List<List<Store.OutboxBatch>>): SyncPushResult = decode(
+        fun send(groups: List<List<Store.OutboxBatch>>, baseSeq: Long): SyncPushResult = decode(
             transport.post(
                 "/sync/push",
-                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, lastSeq!!, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }, g.map { SyncPart("${it.localId}@${it.at}", it.changes.size) }) })),
+                AppJson.encodeToString(SyncPush.serializer(), SyncPush(deviceId, baseSeq, groups.map { g -> SyncBatch(g.first().summary, g.last().at, g.flatMap { it.changes }, partsOf(g)) })),
             ),
             SyncPushResult.serializer(),
         )
+        fun sent(groups: List<List<Store.OutboxBatch>>, result: SyncPushResult) {
+            val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
+            val seqs = result.applied.iterator()
+            store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } }, result.conflicts.flatMap { it.restore }, lastSeq!!)
+            if (groups.any { g -> g.any { heldSince.remove(it.localId) != null } }) saveHeldSince(heldSince)
+            result.conflicts.forEach { c ->
+                conflicts += when {
+                    c.winner == "server" -> "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
+                    c.leftOut.isNotEmpty() -> "“${c.summary}” was applied except for ${c.leftOut.size} thing${if (c.leftOut.size == 1) "" else "s"} changed elsewhere since. The newer change was kept for ${if (c.leftOut.size == 1) "it" else "those"}."
+                    else -> "“${c.summary}” replaced an older change made elsewhere."
+                }
+            }
+            groups.forEach { g -> done += g.map { it.localId } }
+            pushed += groups.sumOf { it.size }
+        }
+        fun hold(batches: List<Store.OutboxBatch>, baseSeq: Long) {
+            held += batches.map { it.localId }
+            batches.forEach { heldSince.getOrPut(it.localId) { baseSeq } }
+            saveHeldSince(heldSince)
+        }
+        /**
+         * Sends what the server will take. It refuses a push whole (400) when it can't read one change in it, which an
+         * older server can't when the phone is ahead of it. So a refused push is sent again in halves until the batch at
+         * fault is alone. That one is held, along with later batches that touch the same records and so build on it.
+         */
+        fun push(batches: List<Store.OutboxBatch>, baseSeq: Long) {
+            val keys = hashSetOf<String>()
+            val ready = mutableListOf<Store.OutboxBatch>()
+            for (b in batches) {
+                if (b.localId in done) continue
+                if (b.localId !in held && b.keys.any(keys::contains)) hold(listOf(b), baseSeq)
+                if (b.localId in held) keys += b.keys else ready += b
+            }
+            if (ready.isEmpty()) return
+            val groups = coalesce(ready)
+            val result = try {
+                send(groups, baseSeq)
+            } catch (e: SyncHttpException) {
+                if (e.code != 400) throw e
+                // A kind this build can't read is the likeliest cause, so those go first.
+                val unreadable = ready.filter { b -> b.changes.any { it is Change.Unknown } }
+                val suspects = unreadable.takeIf { it.size < ready.size && it.isNotEmpty() } ?: ready.takeIf { it.size == 1 }
+                if (suspects != null) {
+                    log.warning("The server refused the push (${e.message?.take(200)}); holding back ${suspects.size} batch(es): ${suspects.joinToString { it.summary }}")
+                    hold(suspects, baseSeq)
+                } else {
+                    push(batches.take(batches.indexOf(ready[ready.size / 2])), baseSeq)
+                }
+                if (ready.size > 1) push(batches, baseSeq)
+                return
+            }
+            sent(groups, result)
+        }
         // Push then pull, repeated while edits keep arriving mid-sync.
         repeat(MAX_ROUNDS) {
-            val outbox = store.outbox(PUSH_BATCHES).filter { it.localId !in held }
+            val outbox = store.outbox(PUSH_BATCHES + held.size)
             if (outbox.isNotEmpty()) {
                 // A stored batch with a kind this build can't read is still sent, exactly as stored: never dropped, never rewritten.
                 outbox.forEach { b ->
                     b.changes.filterIsInstance<Change.Unknown>().forEach { log.warning("Outgoing batch '${b.summary}' holds change kind '${it.kind}', which this version doesn't know; sending it as stored") }
                 }
-                var groups = coalesce(outbox)
-                val result: SyncPushResult? = try {
-                    push(groups)
-                } catch (e: SyncHttpException) {
-                    // A server that doesn't know a kind rejects the whole push (400). Hold back only the batches that carry one, so the rest still go out.
-                    val unreadable = outbox.filter { b -> b.changes.any { it is Change.Unknown } }
-                    if (e.code != 400 || unreadable.isEmpty()) throw e
-                    log.warning("The server refused the push (${e.message?.take(200)}); holding back ${unreadable.size} batch(es) with a change it may not know: ${unreadable.joinToString { it.summary }}")
-                    held += unreadable.map { it.localId }
-                    groups = coalesce(outbox.filter { it.localId !in held })
-                    if (groups.isEmpty()) null else push(groups)
+                // Batches held in an earlier sync were made before events pulled since, so the server compares them from there.
+                val pending = outbox.filter { it.localId !in held }
+                val bases = pending.map { heldSince[it.localId] ?: lastSeq!! }
+                var from = 0
+                while (from < pending.size) {
+                    val to = (from until pending.size).firstOrNull { bases[it] != bases[from] } ?: pending.size
+                    val run = pending.subList(from, to).toSet()
+                    push(outbox.filter { it in run || it.localId in held }, bases[from])
+                    from = to
                 }
-                if (result != null) {
-                    val skippedByServer = result.conflicts.filter { it.winner == "server" }.map { it.batch }.toSet()
-                    val seqs = result.applied.iterator()
-                    store.markPushed(groups.flatMapIndexed { i, g -> val seq = if (i in skippedByServer) null else seqs.next(); g.map { it.localId to seq } }, result.conflicts.flatMap { it.restore }, lastSeq!!)
-                    result.conflicts.forEach { c ->
-                        conflicts += if (c.winner == "server") "“${c.summary}” wasn't applied: a newer change elsewhere touched the same thing, and that one was kept."
-                        else "“${c.summary}” replaced an older change made elsewhere."
-                    }
-                    pushed += groups.sumOf { it.size }
-                }
+            }
+            if (startOver) {
+                // What this phone made goes first, a push at a time. Then the server's state is the household's again.
+                if (store.outboxSize() > held.size) return@repeat
+                val snap = decode(transport.get("/sync/snapshot"), SyncSnapshot.serializer())
+                takeOver(snap)
+                lastSeq = snap.seq
+                startOver = false
             }
             while (true) {
                 val page = decodeChanges(transport.get("/sync/changes?after=$lastSeq&limit=$PULL_EVENTS"))
@@ -406,7 +523,10 @@ class SyncClient(
                             failed += e.summary
                         }
                         lastSeq = e.seq
+                        // The first event there is says which history this is (see [historyAt]).
+                        if (lastSeq == 0L) store.setMeta(META_FIRST_EVENT, e.id)
                         store.setMeta(META_LAST_SEQ, e.seq.toString())
+                        store.setMeta(META_LAST_EVENT, e.id)
                     }
                 }
             }
@@ -414,6 +534,112 @@ class SyncClient(
         }
         return report()
     }
+
+    private enum class History { SAME, RESTORED, ANOTHER, EMPTY }
+
+    /**
+     * Whether this phone's position still means the same thing on the server. After a restore from a backup the events it
+     * had seen are gone, or replaced by others with the same numbers, and another server never had them. Either way the
+     * feed would silently leave things out. A server from before [SyncPosition] can only be caught being behind.
+     */
+    private fun historyAt(lastSeq: Long): History {
+        val at = try {
+            decode(transport.get("/sync/head?after=$lastSeq"), SyncPosition.serializer())
+        } catch (e: SyncHttpException) {
+            if (e.code != 404) throw e
+            return History.SAME
+        }
+        val end = at.lastSeq ?: return History.SAME
+        if (end == 0L) return History.EMPTY
+        val first = store.meta(META_FIRST_EVENT)?.takeIf { it.isNotBlank() }
+        val last = store.meta(META_LAST_EVENT)?.takeIf { it.isNotBlank() }
+        if (end >= lastSeq && (last == null || at.afterId == null || at.afterId == last)) {
+            // The first sync since these were kept: trust the position this once.
+            if (first == null) at.firstId?.let { store.setMeta(META_FIRST_EVENT, it) }
+            if (last == null) at.afterId?.let { store.setMeta(META_LAST_EVENT, it) }
+            return History.SAME
+        }
+        return if (first != null && first == at.firstId) History.RESTORED else History.ANOTHER
+    }
+
+    private class Again(val batches: Int, val commonSeq: Long)
+
+    /**
+     * After a restore: puts the batches the server lost back in the outbox. Everything waiting is then compared with what
+     * others changed since the last event this phone and the server surely share.
+     */
+    private fun backToOutbox(): Again {
+        val sent = store.sentBatches()
+        val ids = sent.mapNotNull { it.batchId }
+        val known = if (ids.isEmpty()) emptyMap() else decode(
+            transport.post("/sync/known", AppJson.encodeToString(SyncKnownRequest.serializer(), SyncKnownRequest(ids))),
+            SyncKnown.serializer(),
+        ).known
+        val end = decode(transport.get("/sync/head?after=0"), SyncPosition.serializer()).lastSeq ?: 0
+        // Batches sent before they had ids can only be judged by their number.
+        val (there, lost) = sent.partition { if (it.batchId != null) it.batchId in known else it.serverSeq <= end }
+        val common = there.filter { it.batchId != null }.maxOfOrNull { it.serverSeq } ?: 0
+        store.atomically {
+            store.sendAgain(lost.map { it.localId })
+            val since = heldSince().toMutableMap()
+            store.outbox(Long.MAX_VALUE).forEach { since.getOrPut(it.localId) { common } }
+            saveHeldSince(since)
+        }
+        return Again(lost.size, common)
+    }
+
+    /** The server's state replaces this phone's, with whatever is still waiting here applied on top. */
+    private fun takeOver(snap: SyncSnapshot) = store.atomically {
+        val photos = store.summaries().mapNotNull { r -> r.imagePath?.let { r.id to it } }
+        store.replaceWith(Snapshot(snap.library, snap.data))
+        val recipes = store.summaries().mapTo(hashSetOf()) { it.id }
+        photos.forEach { (id, path) -> if (id in recipes) store.setImagePath(id, path) }
+        PhotoSync.keepAsOwn(store, except = snap.data.recipeImages.keys)
+        store.makeWaitingAgain()
+        savePosition(snap)
+    }.also { giveBackPhotos() }
+
+    /** For another server: this phone's position and the numbers of what it sent mean nothing there. */
+    private fun startFresh() = store.atomically {
+        store.forgetServerSeqs()
+        PhotoSync.keepAsOwn(store)
+        saveHeldSince(emptyMap())
+        store.setMeta(META_LAST_SEQ, "0")
+        store.setMeta(META_FIRST_EVENT, "")
+        store.setMeta(META_LAST_EVENT, "")
+    }
+
+    /** Queues the whole household for a server that has nothing. It goes out with the next push. */
+    private fun copyHousehold() {
+        copyOf(store.wholeSnapshot()).chunked(MAX_CHANGES_PER_PUSH).forEach { store.commit("Copy this phone's household to the server", it) }
+    }
+
+    /** Photos never fail a sync: the ones that don't make it are only missing on other phones. */
+    private fun giveBackPhotos() {
+        val dir = imagesDir ?: return
+        try {
+            val all = PhotoSync.giveBack(dir, PhotoSync.Uploader.over(transport), SHARE_BUDGET_MS)
+            if (all && !store.meta(META_GIVE_BACK).isNullOrBlank()) store.setMeta(META_GIVE_BACK, "")
+        } catch (e: Exception) {
+            log.warning("Couldn't send photos back to the server: ${e.message}")
+        }
+    }
+
+    private fun savePosition(snap: SyncSnapshot) {
+        store.setMeta(META_LAST_SEQ, snap.seq.toString())
+        store.setMeta(META_FIRST_EVENT, snap.firstId.orEmpty())
+        store.setMeta(META_LAST_EVENT, snap.afterId.orEmpty())
+    }
+
+    /** What each of [batches] put into the one that's sent, or nothing when one has no id. */
+    private fun partsOf(batches: List<Store.OutboxBatch>): List<SyncPart> =
+        batches.map { SyncPart(it.batchId ?: return emptyList(), it.changes.size) }
+
+    /** The position each held batch was made at, by its local id. */
+    private fun heldSince(): Map<Long, Long> =
+        store.meta(META_HELD_SINCE)?.let { text -> runCatching { AppJson.decodeFromString(HELD_SINCE, text) }.getOrNull() }.orEmpty()
+
+    private fun saveHeldSince(since: Map<Long, Long>) = store.setMeta(META_HELD_SINCE, AppJson.encodeToString(HELD_SINCE, since))
 
     /** A one-use pairing code for another phone (POST /api/pairing). */
     fun createPairing(minutes: Int): PairingOffer =
@@ -448,6 +674,20 @@ class SyncClient(
     /** The server's recent changes, newest first (GET /api/audit). */
     fun serverHistory(limit: Int = 50): List<ServerChange> =
         decode(transport.get("/audit?limit=$limit"), ListSerializer(ServerChange.serializer()))
+
+    // ---- Backups (see PhoneBackups) ----
+
+    /** The copies the server keeps of the household, newest first. */
+    fun serverBackups(): List<BackupEntry> = decode(transport.get("/backups"), ListSerializer(BackupEntry.serializer()))
+
+    /** What's in one of them, and what restoring it would do. */
+    fun offerServerBackup(id: String): BackupOffer = decode(transport.get("/backups/$id/preview"), BackupOffer.serializer())
+
+    /** Sends the server a backup file; it answers the same. Nothing changes until [restoreOnServer]. */
+    fun sendBackup(file: File, progress: (Long) -> Unit = {}): BackupOffer = decode(transport.postFile("/backups", "application/zip", file, progress), BackupOffer.serializer())
+
+    /** Restores a backup on the server; the next pull brings it here. */
+    fun restoreOnServer(id: String): RestoreDone = decode(transport.post("/backups/$id/restore", "{}"), RestoreDone.serializer())
 
     /** Undoes a change on the server; the next pull brings the undo here. */
     fun undoOnServer(auditId: String) {
@@ -519,6 +759,13 @@ class SyncClient(
         const val META_TOKEN = "sync_token"
         const val META_DEVICE = "sync_device_id"
         const val META_LAST_SEQ = "sync_last_seq"
+        /** The ids of the server's first event and of the one at [META_LAST_SEQ], to notice when its history changed. */
+        private const val META_FIRST_EVENT = "sync_first_event"
+        private const val META_LAST_EVENT = "sync_last_event"
+        /** Set when photos were restored from a backup without a server, so the next one this phone syncs with is offered them. */
+        const val META_GIVE_BACK = "sync_give_back_photos"
+        private const val META_HELD_SINCE = "sync_held_since"
+        private val HELD_SINCE = kotlinx.serialization.builtins.MapSerializer(Long.serializer(), Long.serializer())
         const val META_REPORT = "sync_last_report"
         const val META_WARNINGS = "sync_server_warnings"
         const val META_PHOTOS_CHECKED = "sync_photos_checked"
@@ -587,10 +834,10 @@ class SyncClient(
         fun deviceId(store: Store): String = store.meta(META_DEVICE) ?: ("phone-" + UUID.randomUUID().toString().take(8)).also { store.setMeta(META_DEVICE, it) }
 
         /** A client for the configured server, or null when sync isn't set up. */
-        fun configured(store: Store): SyncClient? {
+        fun configured(store: Store, readTimeoutMs: Int = 120_000, imagesDir: File? = defaultImagesDir): SyncClient? {
             val url = store.meta(META_URL)?.takeIf { it.isNotBlank() } ?: return null
             val token = SyncToken.get(store) ?: return null
-            return SyncClient(store, HttpTransport(url, token), deviceId(store))
+            return SyncClient(store, HttpTransport(url, token, readTimeoutMs), deviceId(store), imagesDir)
         }
     }
 }

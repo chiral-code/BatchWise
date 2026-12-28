@@ -9,14 +9,14 @@ import io.github.wellnoted.batchwise.agent.Secrets
 object SyncToken {
     private const val META_SEALED = "sync_token_sealed"
 
+    /** Encrypted tokens and what they say, one for each household on this phone: the keystore is slow, and every edit asks for the token. */
+    private val opened = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** Encrypts and decrypts. Tests swap it, because the Android keystore only exists on a phone. */
     internal class Box(val seal: (String) -> String, val open: (String) -> String)
 
     internal var box = Box(Secrets::encrypt, Secrets::decrypt)
-        set(value) { field = value; opened = null }
-
-    /** The last encrypted token and what it says: the keystore is slow, and every edit asks for the token. */
-    @Volatile private var opened: Pair<String, String>? = null
+        set(value) { field = value; opened.clear() }
 
     /** The phone couldn't encrypt the token, so nothing was saved. */
     class NotSaved(cause: Throwable) : IllegalStateException("This phone couldn't store the server token securely, so it wasn't saved. Restart the phone and try again.", cause)
@@ -24,9 +24,9 @@ object SyncToken {
     /** The token, or null when there is none or this phone can't read it ([unreadable]). */
     fun get(store: Store): String? {
         val sealed = store.meta(META_SEALED)?.takeIf { it.isNotBlank() } ?: return legacy(store)
-        opened?.let { (from, token) -> if (from == sealed) return token }
+        opened[sealed]?.let { return it }
         // A failure isn't remembered: the keystore can also be briefly unavailable.
-        return runCatching { box.open(sealed) }.getOrNull()?.takeIf { it.isNotBlank() }?.also { opened = sealed to it }
+        return runCatching { box.open(sealed) }.getOrNull()?.takeIf { it.isNotBlank() }?.also { opened[sealed] = it }
     }
 
     fun isSet(store: Store): Boolean = get(store) != null
@@ -45,8 +45,8 @@ object SyncToken {
     @Synchronized
     fun clear(store: Store) {
         store.setMeta(SyncClient.META_TOKEN, "")
+        store.meta(META_SEALED)?.let(opened::remove)
         store.setMeta(META_SEALED, "")
-        opened = null
     }
 
     /** Encrypts a token saved by an earlier version. If that fails, the token stays as it was, so sync goes on, and the next start tries again. */

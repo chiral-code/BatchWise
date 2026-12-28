@@ -45,10 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
-private val SYNCED_AT = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm").withZone(ZoneId.systemDefault())
 
 private class SyncInfo(val url: String, val connected: Boolean, val deviceId: String, val lastSeq: String?, val outbox: Long, val report: SyncReport?, val warnings: List<String> = emptyList(), val photoStatus: String? = null, val tokenUnreadable: Boolean = false)
 
@@ -119,7 +116,7 @@ fun SyncScreen(onBack: () -> Unit, onProposals: () -> Unit) {
                         i.photoStatus?.let { Text("Photos: $it", style = MaterialTheme.typography.bodySmall) }
                         i.report?.let { r ->
                             Text(
-                                "Last sync ${SYNCED_AT.format(Instant.parse(r.at))}: " + (r.error?.let { "failed ($it)" }
+                                "Last sync ${Dates.at(Instant.parse(r.at))}: " + (r.error?.let { "failed ($it)" }
                                     ?: if (r.tookSnapshot) "copied the household from the server" else "sent ${r.pushedBatches}, received ${r.pulledEvents}"),
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -226,7 +223,7 @@ internal fun ServerConnectForm(
             }, modifier = Modifier.fillMaxWidth()) { Text("Scan pairing code") }
             Text("Another phone in the household can show a pairing code under Add another phone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    joining?.let { link -> JoinServerDialog(link) { joined -> joining = null; if (joined) onConnected() } }
+    joining?.let { link -> JoinServerDialog(link) { joined -> joining = null; if (joined == Joined.HOUSEHOLD) onConnected() } }
 }
 
 /** Changes agents proposed through the server, waiting for a person. */
@@ -279,7 +276,7 @@ fun ProposalsScreen(onBack: () -> Unit) {
                 Card(Modifier.fillMaxWidth().flash(flashId == p.id, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(p.summary, style = MaterialTheme.typography.titleSmall)
-                        Text("From ${p.actorName} · ${SYNCED_AT.format(Instant.parse(p.createdAt))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("From ${p.actorName} · ${Dates.at(Instant.parse(p.createdAt))}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         p.changes.take(8).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                         if (p.changes.size > 8) Text("… and ${p.changes.size - 8} more", style = MaterialTheme.typography.bodySmall)
                         ProposalButtons(p.id, p.summary, Modifier.padding(top = 6.dp), enabled = !bulk) { decided += p.id }

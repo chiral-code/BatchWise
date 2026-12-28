@@ -4,6 +4,9 @@ import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.recipe.Recipe
 import io.github.wellnoted.batchwise.core.recipe.RecipeIngredient
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.SyncBatch
+import io.github.wellnoted.batchwise.core.state.SyncPart
+import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.units.MeasureUnit
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.server.store.FileStore
@@ -66,6 +69,26 @@ class AuditLogTest {
 
         // Below the threshold nothing happens.
         assertNull(FileStore(dir).rotateAudit(over = Files.size(log) + 1))
+    }
+
+    @Test
+    fun aRepeatedEditIsStillKnownAfterItsEventIsArchived() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("bw-audit")
+        val s = BatchWiseService(FileStore(dir))
+        fun save(i: Int, vararg ids: String) = SyncBatch("Save", "2026-10-20T10:00:00Z", ids.map { Change.UpsertRecipe(bigRecipe(i)) }, ids.map { SyncPart(it, 1) })
+        assertEquals(listOf(1L, 2L), s.syncPush(admin, SyncPush("a", 0, listOf(save(1, "one"), save(2, "two")))).applied)
+        repeat(5) { s.submit(admin, "Later $it", listOf(Change.UpsertRecipe(bigRecipe(10 + it)))) }
+        assertNotNull(s.store.rotateAudit(over = 1, keep = 1))
+
+        val again = BatchWiseService(FileStore(dir))
+        val r = again.syncPush(admin, SyncPush("a", 0, listOf(save(1, "one"), save(3, "two", "three"), save(4, "four"))))
+        assertEquals(listOf(1L, 8L, 9L), r.applied, "one is answered with its event; two's group and four are new")
+        assertEquals(listOf("three"), again.store.auditIndex.single { it.seq == 8L }.batchIds)
+        assertEquals(mapOf("one" to 1L, "three" to 8L), again.syncKnown(admin, listOf("one", "three", "five")).known)
+        // Without parts, as older apps send, a batch is new each time.
+        assertEquals(listOf(10L), again.syncPush(admin, SyncPush("a", 9, listOf(SyncBatch("Save", "2026-10-20T10:00:00Z", listOf(Change.UpsertRecipe(bigRecipe(1))))))).applied)
+        assertEquals(again.store.auditIndex.first().id, again.position(1).firstId)
+        assertNull(again.position(11).afterId)
     }
 
     @Test

@@ -30,7 +30,9 @@ import io.github.wellnoted.batchwise.core.inventory.InventoryMigration
 import io.github.wellnoted.batchwise.core.inventory.HomemadeBeans
 import io.github.wellnoted.batchwise.core.inventory.InventoryStock
 import io.github.wellnoted.batchwise.core.inventory.UpcomingPrep
+import io.github.wellnoted.batchwise.core.planning.CookDays
 import io.github.wellnoted.batchwise.core.planning.GeneratedPlan
+import io.github.wellnoted.batchwise.core.planning.MealsToBuy
 import io.github.wellnoted.batchwise.core.planning.PlanPantry
 import io.github.wellnoted.batchwise.core.planning.PlannedLeftover
 import io.github.wellnoted.batchwise.core.planning.PlanGenerator
@@ -72,6 +74,8 @@ import io.github.wellnoted.batchwise.core.state.SyncBatch
 import io.github.wellnoted.batchwise.core.state.SyncChanges
 import io.github.wellnoted.batchwise.core.state.SyncConflict
 import io.github.wellnoted.batchwise.core.state.SyncEvent
+import io.github.wellnoted.batchwise.core.state.SyncKnown
+import io.github.wellnoted.batchwise.core.state.SyncPosition
 import io.github.wellnoted.batchwise.core.state.SyncPush
 import io.github.wellnoted.batchwise.core.state.SyncPushResult
 import io.github.wellnoted.batchwise.core.state.SyncPhotos
@@ -79,6 +83,7 @@ import io.github.wellnoted.batchwise.core.state.SyncSnapshot
 import io.github.wellnoted.batchwise.server.auth.Principal
 import io.github.wellnoted.batchwise.core.state.HouseholdData
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.core.state.DrinkChanges
 import io.github.wellnoted.batchwise.server.store.FileStore
 import io.github.wellnoted.batchwise.server.store.Proposal
@@ -86,6 +91,9 @@ import io.github.wellnoted.batchwise.server.store.ProposalStatus
 import io.github.wellnoted.batchwise.core.state.Snapshot
 import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.core.food.Food
+import kotlin.math.roundToInt
+import io.github.wellnoted.batchwise.core.scaling.BatchPlan
+import io.github.wellnoted.batchwise.core.scaling.PersonPortions
 import io.github.wellnoted.batchwise.core.shopping.Store
 import io.github.wellnoted.batchwise.core.shopping.ExtraItem
 import io.github.wellnoted.batchwise.core.shopping.Product
@@ -196,7 +204,33 @@ data class PortionView(
     val ofBatch: BatchShareView? = null,
     /** Set when this person has a fixed share of the whole recipe (mode `share`): not sized to a target, so the day may end over. */
     val share: Double? = null,
+    /** The weight of what's on the plate in grams: every line less what's poured off (a soak, a marinade). Null when nothing is measured. */
+    val plateGrams: Double? = null,
+    /**
+     * Ingredient lines that add nothing to this portion's calories and macros, each with what's wrong
+     * and how to fix it. Left out when every line counts.
+     */
+    val gaps: List<IngredientGap> = emptyList(),
 )
+
+/** An ingredient line that doesn't count toward nutrition: [issue] is unmatched_food, unconvertible_unit or no_nutrition. */
+@Serializable
+data class IngredientGap(val index: Int, val name: String, val issue: String, val foodId: String? = null, val message: String, val fix: String)
+
+/** What a cook for the people planned uses of the recipe as written, for a recipe made fresh. */
+@Serializable
+data class BatchUseView(
+    /** The servings the recipe lists. */
+    val recipeServings: Double,
+    /** Percent of the listed ingredients (by weight) these portions use. */
+    val usedPercent: Int,
+    val note: String,
+    val leftovers: List<LeftoverView>,
+)
+
+/** [left] is what stays over of one ingredient: [text] reads "about 550 g Beef liver of the 853 g listed". */
+@Serializable
+data class LeftoverView(val name: String, val amount: Double, val unit: String, val listedAmount: Double, val text: String)
 
 /** One ingredient of a person's portion. */
 @Serializable
@@ -211,6 +245,10 @@ data class PortionLine(
     val text: String,
     /** True when this is what the person said they had, not the portion's amount. */
     val recorded: Boolean = false,
+    /** The amount as people count it, scaled to this portion ("about 1 large onion"), when the recipe gives one. */
+    val household: String? = null,
+    /** Less than 1 when part of this line isn't eaten (0 for a soak that's poured off); left out when all of it is. */
+    val eatenFraction: Double? = null,
 )
 
 /** What set_portion did, and what that person's portion now holds. */
@@ -298,6 +336,22 @@ data class PlanShoppingList(
     val problems: List<PlanProblem>,
     /** About the list as a whole, e.g. meals left out because they're already cooked. */
     val notes: List<String> = emptyList(),
+    /** The keys of the items someone has checked off, and of the bought ones that were put away since. */
+    val checked: Set<String> = emptySet(),
+    val putAway: Set<String> = emptySet(),
+)
+
+/** The body of `POST /api/lists/checks`: check [items] (their keys) off the list for [from]..[to], or uncheck them. */
+@Serializable
+data class ListCheckBody(
+    val from: String,
+    val to: String,
+    val items: List<String>,
+    val checked: Boolean = true,
+    /** The trip whose list it is, or null for the household's. */
+    val trip: String? = null,
+    /** Record them as put away after shopping, rather than as bought. */
+    val putAway: Boolean = false,
 )
 
 /** The body of create_plan and `POST /api/plan/generate`. Give [days], or [from] and [to]. */
@@ -404,6 +458,9 @@ class BatchWiseService(
 
     private fun now() = clock.instant().toString()
 
+    /** The time a change made now is recorded at. */
+    fun nowInstant(): String = now()
+
     /**
      * The household's time zone: the one it set, else the server's own zone, else UTC. Every "today" and "now"
      * that stamps or compares a household date goes through here, never the JVM default or UTC directly.
@@ -454,8 +511,8 @@ class BatchWiseService(
 
     /**
      * Refuses a meal that puts someone who is travelling at the same table as someone at home, or on another trip: a
-     * trip plans, shops and cooks apart from the household. A meal already planned that way, and not changed
-     * in who eats it, is left alone, so a trip starting under it breaks nothing.
+     * trip plans, shops and cooks apart from the household. A meal already planned that way, with
+     * nobody added to it, is left alone, so a trip starting under it breaks nothing and people can still be taken off.
      */
     private fun checkTrips(changes: List<Change>) {
         if (changes.none { it is Change.UpsertPlanEntry } || Trips.travelers(snapshot.data.household).isEmpty() && changes.none { it is Change.UpsertPerson }) return
@@ -464,7 +521,7 @@ class BatchWiseService(
             if (c is Change.UpsertPlanEntry) {
                 val ids = c.entry.attendees.map { it.personId }
                 val was = s.data.plan.firstOrNull { it.id == c.entry.id }
-                if (was == null || was.attendees.map { it.personId }.toSet() != ids.toSet()) {
+                if (was == null || !was.attendees.map { it.personId }.containsAll(ids)) {
                     Trips.cannotShare(s.data.household, ids)?.let { throw IllegalArgumentException(it) }
                 }
             }
@@ -606,8 +663,25 @@ class BatchWiseService(
     suspend fun syncSnapshot(principal: Principal): SyncSnapshot {
         requireDevice(principal)
         val (seq, s) = store.versioned()
-        return SyncSnapshot(seq, s.library, s.data)
+        val at = position(seq)
+        return SyncSnapshot(seq, s.library, s.data, at.firstId, at.afterId)
     }
+
+    /** Where the history stands, with the ids a device checks its position [after] by. */
+    fun position(after: Long): SyncPosition {
+        val index = store.auditIndex
+        return SyncPosition(index.lastOrNull()?.seq ?: 0, index.firstOrNull()?.id, index.lastOrNull { it.seq <= after }?.takeIf { it.seq == after }?.id)
+    }
+
+    /** Which of a device's edits are in the history, for a device whose position no longer fits it. */
+    fun syncKnown(principal: Principal, ids: List<String>): SyncKnown {
+        requireDevice(principal)
+        val asked = ids.toSet()
+        return SyncKnown(seenEdits().filterKeys { it in asked })
+    }
+
+    /** Every edit id in the history, with the event it's in. */
+    private fun seenEdits(): Map<String, Long> = store.auditIndex.flatMap { e -> e.batchIds.map { it to e.seq } }.toMap()
 
     /** Which photo the server has for each recipe: the small read behind a phone's "check photos". */
     suspend fun syncPhotos(principal: Principal): SyncPhotos {
@@ -625,63 +699,66 @@ class BatchWiseService(
     /**
      * Applies batches a device made offline. Each batch is checked against
      * events after the device's [baseSeq] that came from elsewhere and touched
-     * the same records. Then the last writer wins by timestamp: a newer device
-     * batch applies, and an older one is skipped and reported, so the device
-     * can show it and re-pull.
-     *
-     * A device that never got the answer to a push sends it again, maybe with newer edits joined on.
-     * The parts of a batch the log already has are left out, and a batch with nothing else in it
-     * answers with the event it made the first time.
+     * the same records. Then the last writer wins by timestamp, record by
+     * record: what the server has newer is left out, reported, and comes back
+     * with the pull that follows. A batch whose changes depend on each other
+     * ([independent]) is skipped whole instead. An edit the history already
+     * has ([SyncBatch.parts]) isn't applied again: its batch is answered with
+     * the event it became.
      */
     suspend fun syncPush(principal: Principal, push: SyncPush): SyncPushResult {
         requireDevice(principal)
-        push.batches.forEachIndexed { i, batch ->
-            require(batch.changes.isNotEmpty()) { "batch $i is empty" }
-            require(batch.parts.isEmpty() || (batch.parts.all { it.changes > 0 } && batch.parts.sumOf { it.changes } == batch.changes.size)) {
-                "the parts of batch $i don't add up to its ${batch.changes.size} changes"
-            }
+        push.batches.forEachIndexed { i, sent ->
+            require(sent.changes.isNotEmpty()) { "batch $i is empty" }
+            require(sent.parts.isEmpty() || (sent.parts.all { it.changes > 0 } && sent.parts.sumOf { it.changes } == sent.changes.size)) { "batch $i has parts that don't add up to its changes" }
         }
-        val conflicts = mutableListOf<SyncConflict>()
-        // For each batch not skipped, the event that already has it, or null for one committed now.
-        val known = mutableListOf<Long?>()
-        // Decide every batch first, then commit the accepted ones together (one disk write).
-        val events = store.commitAll {
-            val log = store.auditIndex
+        // Each with the device's changes that weren't applied.
+        val conflicts = mutableListOf<Pair<SyncConflict, List<Change>>>()
+        // One per batch that isn't skipped: the event it's already in, or null for the next one committed below.
+        val events = mutableListOf<Long?>()
+        // Decide every batch first, then commit the accepted ones together (one disk write). Both under the store's lock, so
+        // a device that gives up waiting and sends again finds the first push's edits in the history.
+        val committed = store.commitAll {
             // Only other devices' events count as conflicts, so batches in this push can't conflict with each other.
-            val others = log.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId }
-            val sent = push.batches.flatMapTo(hashSetOf()) { b -> b.parts.map { it.id } }
-            val have = hashMapOf<String, Long>()
-            if (sent.isNotEmpty()) log.forEach { e -> if (e.deviceId == push.deviceId) e.parts.forEach { if (it in sent) have[it] = e.seq } }
+            val others = store.auditIndex.filter { it.seq > push.baseSeq && it.deviceId != push.deviceId }
             val now = snapshot
+            val seen = if (push.batches.any { it.parts.isNotEmpty() }) seenEdits() else emptyMap()
             val accepted = mutableListOf<FileStore.Pending>()
-            push.batches.forEachIndexed { i, batch ->
-                var from = 0
-                val fresh = batch.parts.map { p -> p to batch.changes.subList(from, from + p.changes).also { from += p.changes } }.filter { it.first.id !in have }
-                if (batch.parts.isNotEmpty() && fresh.isEmpty()) {
-                    known += batch.parts.maxOf { have.getValue(it.id) }
+            push.batches.forEachIndexed { i, sent ->
+                val batch = withoutSeen(sent, seen)
+                if (batch == null) {
+                    events += sent.parts.maxOf { seen.getValue(it.id) }
                     return@forEachIndexed
                 }
-                val changes = if (batch.parts.isEmpty()) batch.changes else fresh.flatMap { it.second }
                 // Mergeable changes (one can used, a level set) apply on top of whatever else happened.
-                val keys = changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
+                val keys = batch.changes.filterNot { it.mergeable }.flatMap { it.keys(now) }.toSet()
                 val touching = others.filter { it.keys.any(keys::contains) }
                 val shared = touching.flatMap { it.keys.filter(keys::contains) }.distinct()
-                val newest = touching.maxByOrNull { it.at }
-                if (newest != null && newest.at > batch.at) {
-                    conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id }, restoring(changes, now))
+                val newer = touching.filter { it.at > batch.at }.flatMap { it.keys.filter(keys::contains) }.toSet()
+                val (changes, stale) = batch.changes.partition { c -> newer.isEmpty() || c.keys(now).none(newer::contains) }
+                if (newer.isNotEmpty() && (changes.isEmpty() || !independent(batch.changes))) {
+                    conflicts += SyncConflict(i, batch.summary, shared, "server", touching.map { it.id }) to batch.changes
                     return@forEachIndexed
                 }
-                if (newest != null) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id })
+                if (touching.isNotEmpty()) conflicts += SyncConflict(i, batch.summary, shared, "device", touching.map { it.id }, leftOut = records(newer)) to stale
                 // Older apps write whole items without the process field, and whole recipes without prep; keep both.
-                known += null
                 accepted += FileStore.Pending(
                     principal.id, principal.name, batch.summary, keepRecipePrep(keepProcesses(changes, now), now), batch.at, push.deviceId,
-                    parts = fresh.map { it.first.id },
+                    batchIds = batch.parts.map { it.id },
                 )
+                events += null
             }
             accepted
         }.iterator()
-        return SyncPushResult(known.map { it ?: events.next().seq }, conflicts, store.lastSeq)
+        // Taken back to how things are with this push in them: a skipped batch can be about a person another one adds.
+        val now = snapshot
+        return SyncPushResult(events.map { it ?: committed.next().seq }, conflicts.map { (c, notApplied) -> c.copy(restore = restoring(notApplied, now)) }, store.lastSeq)
+    }
+
+    /** [keys] without the portions of meals that are among them: to a person, that's one thing. */
+    private fun records(keys: Set<String>): List<String> {
+        val meals = keys.filter { it.startsWith("plan:") }.map { "portion:" + it.removePrefix("plan:") + ":" }
+        return keys.filter { k -> meals.none(k::startsWith) }
     }
 
     /** Whole records that put everything [changes] touch back to how [now] has it, on a device that made them. */
@@ -696,6 +773,25 @@ class BatchWiseService(
         }
         return back.asReversed().flatten().flatMap { c -> c.wholeRecords(s).also { s = c.apply(s) } }
     }
+
+    /** [batch] without the edits in [seen], or null when that's all of them. */
+    private fun withoutSeen(batch: SyncBatch, seen: Map<String, Long>): SyncBatch? {
+        if (batch.parts.none { it.id in seen }) return batch
+        var from = 0
+        val fresh = batch.parts.map { p -> p to batch.changes.subList(from, from + p.changes).also { from += p.changes } }.filter { (p, _) -> p.id !in seen }
+        return if (fresh.isEmpty()) null else batch.copy(changes = fresh.flatMap { it.second }, parts = fresh.map { it.first })
+    }
+
+    /**
+     * Whether each of [changes] stands on its own, so leaving one out doesn't spoil the rest: a plan of many meals, an
+     * import of many recipes, or a plan taken off again. Anything mixed may be one act, like moving a meal (off one day,
+     * onto another) or cooking (food taken, boxes made), and is kept together.
+     */
+    private fun independent(changes: List<Change>): Boolean = listOf<(Change) -> Boolean>(
+        { it is Change.UpsertPlanEntry },
+        { it is Change.DeletePlanEntry },
+        { it is Change.UpsertRecipe || it is Change.UpsertFood || it is Change.SetRecipeImage },
+    ).any(changes::all)
 
     /**
      * Whole-recipe writes from a device that would turn a fresh recipe back
@@ -1320,6 +1416,9 @@ class BatchWiseService(
     }
 
     /** Scaled portions of a recipe for the given people at a date and occasion, without planning it. */
+    /** The portions of a planned meal as it stands, shared with the meals beside it at its occasion. */
+    fun portions(entry: PlanEntry): EntryPortions? = plateCalculator().portions(entry)
+
     fun portions(recipeId: String, personIds: List<String>, date: IsoDate, occasionId: String): Pair<EntryPortions?, List<PlanProblem>> {
         val problems = mutableListOf<PlanProblem>()
         recipe(recipeId)
@@ -1344,8 +1443,10 @@ class BatchWiseService(
         val lines = rounded.lines.mapIndexed { i, l ->
             PortionLine(
                 i, l.name, l.quantity?.amount, l.quantity?.unit?.name,
-                (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name + (l.prep?.let { ", $it" } ?: ""),
+                (l.quantity?.let { AmountFormat.format(it) + " " } ?: "") + l.name + (l.household?.let { " ($it)" } ?: "") + (l.prep?.let { ", $it" } ?: "") +
+                    (if (l.eatenFraction == 0.0) " (not eaten)" else if (l.eatenFraction < 1.0) " (${(l.eatenFraction * 100).roundToInt()}% eaten)" else ""),
                 recorded = PortionAmounts.key(i) in p.attendee.amounts,
+                household = l.household, eatenFraction = l.eatenFraction.takeIf { it < 1.0 },
             )
         }
         PortionView(
@@ -1358,6 +1459,8 @@ class BatchWiseService(
             share = p.attendee.share,
             basis = p.solution.basis.basis.name.lowercase(),
             basisReason = p.solution.basis.reason,
+            plateGrams = rounded.plateGrams.takeIf { it > 0 }?.let { Math.round(it).toDouble() },
+            gaps = p.solution.resolved.gaps.map(::gapView),
             lines = lines,
             normalTargetKcal = if (moved) normal!! * p.attendee.servings else null,
             balancing = if (moved) balancingNote(p.attendee.personId, p.target.kcal - normal!!) else null,
@@ -1381,6 +1484,46 @@ class BatchWiseService(
             lines = lines,
             ofBatch = batchShareOf(ep, a.personId),
             share = a.share,
+        )
+    }
+
+    fun gapViews(gaps: List<io.github.wellnoted.batchwise.core.recipe.ResolveWarning>): List<IngredientGap> = gaps.map(::gapView)
+
+    /** What to do about one line that doesn't count toward nutrition, for an agent to act on. */
+    private fun gapView(w: io.github.wellnoted.batchwise.core.recipe.ResolveWarning): IngredientGap {
+        val fix = when (w.issue) {
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.UNMATCHED_FOOD ->
+                "search_foods for '${w.ingredient}', then confirm_ingredient_match, or fix the foodId in save_recipe"
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.NO_NUTRITION -> {
+                val alt = w.foodId?.let { id -> catalog().food(id) }?.let { f -> nutritionAlternatives(f, 2) }.orEmpty()
+                "that food reports no calories: relink '${w.ingredient}' to one that does" +
+                    if (alt.isEmpty()) " (search_foods, an SR Legacy or Branded match)" else ", e.g. " + alt.joinToString { "${it.id} (${it.name})" }
+            }
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.UNCONVERTIBLE_UNIT ->
+                "give the amount in grams or ml, or set_food_details grams_per / density_g_per_ml for ${w.foodId}"
+            io.github.wellnoted.batchwise.core.recipe.ResolveIssue.UNMEASURED -> "give it a quantity and unit"
+        }
+        return IngredientGap(w.index, w.ingredient, w.issue.name.lowercase(), w.foodId, w.describe(), fix)
+    }
+
+    /**
+     * What these portions use of a recipe made fresh: null for any other recipe, or when they use all of it (or nearly).
+     * The recipe lists the whole batch; a cook for fewer people uses part and the rest stays in the fridge.
+     */
+    fun batchUse(ep: EntryPortions): BatchUseView? {
+        if (ep.recipe.prep != PrepStyle.FRESH || ep.portions.isEmpty()) return null
+        val use = BatchPlan.of(ep.portions.map { PersonPortions(it.attendee.personId, it.solution, 1, it.attendee.servings, it.attendee.amounts) }).use()
+        if (!use.partial) return null
+        val leftovers = use.leftovers.map { l ->
+            LeftoverView(l.name, l.left.amount.let { Math.round(it * 10) / 10.0 }, l.left.unit.name, l.listed.amount,
+                "about ${AmountFormat.format(l.left)} ${l.name} of the ${AmountFormat.format(l.listed)} listed")
+        }
+        val pct = (use.usedFraction * 100).roundToInt()
+        return BatchUseView(
+            use.servings, pct,
+            "Cooking for these people uses only part of the recipe (about $pct% of the ${AmountFormat.decimal(use.servings)} servings it lists). " +
+                "Cook with the amounts in each person's portion, not the recipe's; the rest stays uncooked: put it back in the fridge or plan it for another meal.",
+            leftovers,
         )
     }
 
@@ -1493,7 +1636,7 @@ class BatchWiseService(
         require(people.isNotEmpty()) { "no people given" }
         val recipe = recipe(recipeId)
         val ids = people.distinct().sorted()
-        val entries = days.map(::requireIsoDate).distinct().sorted().map { d -> PlanEntry.ofRecipe(d, occasionId, recipe.id, ids.map { Attendee(it) }) }
+        val entries = days.map(::requireIsoDate).distinct().sorted().map { d -> PlanEntry.ofRecipe(d, occasionId, recipe.id, ids.map { Attendee(it) }) }.let { CookDays.asBatch(it) { recipe } }
         // Anyone of these people already planned in a slot under another grouping is moved out of it, as set_meal would.
         val replaced = snapshot.data.plan.filter { e ->
             e.date in entries.map { it.date } && e.occasionId == occasionId && e.attendees.any { it.personId in ids } && entries.none { it.id == e.id }
@@ -1540,17 +1683,22 @@ class BatchWiseService(
      * The list for meals planned from [from] to [to], plus hand-added items
      * and regulars running low. With [subtractInventory], what's at home
      * offsets recipe needs (see core InventoryStock) and meals already cooked
-     * are left out, since their ingredients are used.
+     * are left out, since their ingredients are used. So are meals on days already gone, and a batch is
+     * bought whole with the dates it's cooked on (see core [MealsToBuy]).
      */
     fun shoppingList(from: IsoDate, to: IsoDate, subtractInventory: Boolean = true, scope: PlanScope = PlanScope.Home): PlanShoppingList {
         val s = snapshot
         val problems = mutableListOf<PlanProblem>()
         val planned = plan(from, to, scope)
-        val entries = if (subtractInventory) planned.filter { it.cookedOn == null } else planned
+        val (first, last) = CookDays.window(from, to)
+        val recipes = s.library.recipes.associateBy { it.id }
+        val around = plan(first, last, scope)
+        val picked = MealsToBuy.pick(around, from, to, today(), recipes::get, s.data.eaten.map { it.entryId }.toSet())
+        val entries = if (subtractInventory) picked.meals else planned
         // A trip is away from the household's kitchen: its list is its meals and its own hand-added items, with nothing
         // taken off for what's at home, and none of the household's hand-added items or regulars.
         val atHome = scope == PlanScope.Home
-        val demands = calculator(s).demands(entries, problems) +
+        val demands = calculator(s).demands(entries, problems, CookDays.usedOn(around, today(), recipes::get)) +
             s.data.extras.filter { it.isOn(scope) && it.appliesTo(from, to) }.map { it.toDemand() } +
             (if (atHome) InventoryStock.restockDemands(s.data.inventory, s.data.ingredientMatches) else emptyList())
         val catalog = catalog(s)
@@ -1560,9 +1708,30 @@ class BatchWiseService(
         val list = ShoppingListBuilder(catalog).build(
             beans.demands, s.data.household.routing, stock, s.data.household.products, subtractInventory = subtractInventory,
         ).copy(homeCooked = beans.lines)
-        val cooked = planned.size - entries.size
-        val notes = if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()
-        return PlanShoppingList(list, problems, notes)
+        val cooked = if (subtractInventory) planned.count { it.cookedOn != null } else 0
+        val notes = (if (cooked > 0) listOf("$cooked meal${if (cooked == 1) " is" else "s are"} already cooked, so ${if (cooked == 1) "it isn't" else "they aren't"} on the list.") else emptyList()) + (if (subtractInventory) picked.notes(to) else emptyList())
+        val key = CartPushes.listKey(from, to, scope.tripId)
+        return PlanShoppingList(list, problems, notes, s.data.listChecks[key].orEmpty(), s.data.listChecks[CartPushes.putAwayKey(key)].orEmpty())
+    }
+
+    /** Takes someone out of the household and off what's planned from today on, as one change ([PeopleChanges.remove]). */
+    suspend fun removePerson(principal: Principal, personId: String): SubmitResult {
+        val d = snapshot.data
+        val person = d.household.person(personId) ?: throw NotFoundException("person $personId")
+        return submit(principal, "Remove ${person.name}", PeopleChanges.remove(
+            d.household, personId, today(), d.plan, d.drinks,
+            d.eaten.map { it.entryId to it.personId }.toSet(), d.drinkCounts.map { it.drinkId to it.personId }.toSet(),
+        ))
+    }
+
+    /** Checks items off a shopping list, or unchecks them, for the whole household. */
+    suspend fun checkOff(principal: Principal, body: ListCheckBody): SubmitResult {
+        requireIsoDate(body.from)
+        requireIsoDate(body.to)
+        require(body.items.none { it.isBlank() }) { "an item's key is blank" }
+        val key = CartPushes.listKey(body.from, body.to, scope(body.trip).tripId)
+        val change = Change.SetListCheck(if (body.putAway) CartPushes.putAwayKey(key) else key, body.items, body.checked)
+        return submit(principal, Change.SetListCheck.SUMMARY, listOf(change))
     }
 
     /**

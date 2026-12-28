@@ -86,3 +86,39 @@ class PlanCalculatorTest {
         assertFailsWith<IllegalArgumentException> { dinner("10/19/2026", "thomas") }
     }
 }
+
+/** A recipe screen sizes the planned meal itself, not a second copy of it beside the planned one. */
+class PortionsAtTest {
+    private val household = Household(
+        people = listOf(Person("thomas", "Thomas", kcalOverride = 2200.0), Person("ande", "Ande", kcalOverride = 1200.0)),
+    )
+    private val planned = PlanEntry("e1", "2026-12-17", "dinner", MealSource.FromRecipe("bowl"), listOf(Attendee("thomas"), Attendee("ande")))
+    private val calc = PlanCalculator(household, { Fixtures.bowl.takeIf { r -> r.id == it } }, Fixtures.catalog, plan = listOf(planned))
+    private val attendees = planned.attendees
+
+    private fun targets(ep: EntryPortions) = ep.portions.associate { it.attendee.personId to it.target.kcal }
+
+    @Test
+    fun aTwoPersonMealShowsTheSameTargetsAsThePlannedMeal() {
+        val real = targets(calc.portions(planned)!!)
+        assertEquals(setOf("thomas", "ande"), real.keys)
+        // Looked at by date and occasion (no entry id), and by entry id: both are the planned meal.
+        assertEquals(real, targets(calc.portionsAt("bowl", "2026-12-17", "dinner", attendees)!!))
+        assertEquals(real, targets(calc.portionsAt("bowl", "2026-12-17", "dinner", attendees, entryId = "e1")!!))
+    }
+
+    @Test
+    fun aThrowawayCopyBesideThePlannedMealWouldHalveEveryTarget() {
+        val real = targets(calc.portions(planned)!!)
+        val doubled = targets(calc.portions(planned.copy(id = "preview"))!!)
+        real.forEach { (id, kcal) -> assertEquals(kcal / 2, doubled.getValue(id), 1e-9, "why the old screen showed half") }
+    }
+
+    @Test
+    fun aRecipeNotPlannedThereIsSizedAsAMealAddedToTheOccasion() {
+        val ep = calc.portionsAt("bowl", "2026-12-18", "dinner", attendees)!!
+        assertEquals(planned.attendees.size, ep.portions.size)
+        assertEquals("preview", ep.entry.id)
+        assertEquals(targets(calc.portions(planned)!!).getValue("thomas"), ep.portions.first().target.kcal, 1e-9, "no other meal that day, so the whole occasion")
+    }
+}

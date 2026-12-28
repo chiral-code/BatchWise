@@ -50,6 +50,8 @@ import io.github.wellnoted.batchwise.core.units.Quantity
 import io.github.wellnoted.batchwise.data.RangeList
 import io.github.wellnoted.batchwise.data.SharedProduct
 import io.github.wellnoted.batchwise.data.SharedProducts
+import io.github.wellnoted.batchwise.ui.Measures
+import io.github.wellnoted.batchwise.ui.WeightUnits
 import io.github.wellnoted.batchwise.ui.Dates
 import io.github.wellnoted.batchwise.ui.theme.BatchWiseTheme
 import io.github.wellnoted.batchwise.ui.toast
@@ -95,11 +97,12 @@ private fun ShareProductScreen(text: String, onDone: (String?) -> Unit) {
             val itemId = shared.itemId ?: shared.url?.let { runCatching { SharedProducts.resolveItemId(it) }.getOrNull() }
             val monday = Dates.monday(Dates.today())
             val list = RangeList.build(c.store, c.catalog, monday.toString(), monday.plusDays(6).toString())
+            val units = WeightUnits.of(c.store)
             val targets = list.list.items.filter { it.foodId != null && !it.pantryCheck }.map { i ->
                 val walmartProduct = list.household.products.firstOrNull { it.foodId == i.foodId && it.storeId == "walmart" }
                 Target(
                     i.foodId!!, i.name,
-                    listOfNotNull(i.needed?.let(AmountFormat::format), list.storeName(i.storeId).takeIf { i.storeId != "walmart" }?.let { "bought at $it" },
+                    listOfNotNull(i.needed?.let { Measures.buying(it, i.neededGrams, units) }, list.storeName(i.storeId).takeIf { i.storeId != "walmart" }?.let { "bought at $it" },
                         walmartProduct?.let { "mapped: ${it.name}" }).joinToString(" · "),
                     walmartProduct != null,
                 )

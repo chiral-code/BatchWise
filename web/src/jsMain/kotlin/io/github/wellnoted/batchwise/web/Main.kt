@@ -1,14 +1,13 @@
 package io.github.wellnoted.batchwise.web
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import io.github.wellnoted.batchwise.core.household.Trips
 import io.github.wellnoted.batchwise.core.people.Avatars
+import io.github.wellnoted.batchwise.core.state.Change
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
@@ -38,10 +37,11 @@ fun main() {
     val api = BatchWiseApi(FetchTransport())
     val session = SessionModel(api, deviceName(window.navigator.userAgent))
     val router = Router()
+    Failures.onSignedOut = session::revoked
     // Compose adds to the root; take the "Loading" placeholder out first.
     document.getElementById("root")?.textContent = ""
     renderComposable(rootElementId = "root") {
-        LaunchedEffect(Unit) { session.load() }
+        LoadEffect(Unit) { session.load() }
         when (val s = session.session) {
             Session.Loading -> P(attrs = { classes("boot") }) { Text("Loading BatchWise…") }
             is Session.SignedOut -> SignInScreen(session, s.message)
@@ -125,7 +125,7 @@ fun Icon(name: String) = Span(attrs = { classes("icon", name); attr("aria-hidden
 
 @Composable
 private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: Router) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     // Someone whose travel mode is on sees their trip's plan, list and people; everyone else, the household's.
     val overview = remember { OverviewModel(api, tripFor = { h -> me.tripIn(h) }) }
     val plan = remember { PlanModel(api, me.today, trip = { overview.household?.let(me::tripIn) }) }
@@ -137,18 +137,24 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
     val history = remember { HistoryModel(api) }
     val settings = remember { SettingsModel(api) }
     val products = remember { ProductsModel(api) }
+    val backup = remember { BackupModel(api) }
     val water = remember { WaterModel(api) }
     val assistant = remember { AssistantModel(api, today = { me.today }, zone = { overview.household?.timeZone ?: browserZone() }) }
     var pending by remember { mutableStateOf(0) }
 
     // Live updates: when a phone or an assistant changes something, reload what's on screen.
-    LaunchedEffect(me.deviceId) {
+    LoadEffect(me.deviceId) {
         try {
             overview.load(me.today)
             pending = overview.overview?.pendingProposals ?: 0
             inbox.load()
             LiveUpdates(api, me.lastSeq, pending).run(visible = { document.asDynamic().visibilityState == "visible" }) { head ->
                 pending = head.pendingProposals
+                // Someone is shopping: a check-off changes nothing but the list.
+                if (!head.truncated && Change.SetListCheck.isOnly(head.keys)) {
+                    if (router.place == Place.Shopping && shopping.list != null) shopping.load()
+                    return@run
+                }
                 overview.load(me.today)
                 inbox.load()
                 if (router.place == Place.Proposals && proposals.proposals != null) proposals.load()
@@ -209,7 +215,7 @@ private fun Shell(api: BatchWiseApi, session: SessionModel, me: WebMe, router: R
                 router.place == Place.Proposals -> ProposalsScreen(proposals, router)
                 router.place == Place.History -> HistoryScreen(history)
                 router.place == Place.Assistant -> AssistantScreen(assistant)
-                router.place == Place.Settings -> SettingsScreen(settings, products, router, me)
+                router.place == Place.Settings -> SettingsScreen(settings, products, backup, router, me)
                 // These need the household, which arrives a moment after sign-in.
                 else -> P(attrs = { classes("muted") }) { Text("Loading…") }
             }
@@ -309,7 +315,7 @@ private fun HomeScreen(api: BatchWiseApi, me: WebMe, model: OverviewModel, route
 /** "Sign in a browser": a short code to type on another computer. */
 @Composable
 private fun SignInAnotherBrowser(api: BatchWiseApi, o: Overview) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var offer by remember { mutableStateOf<CodeOffer?>(null) }
     var person by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -346,15 +352,15 @@ private fun SignInAnotherBrowser(api: BatchWiseApi, o: Overview) {
 
 @Composable
 private fun SignInScreen(session: SessionModel, message: String?) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberScreenScope()
     var code by remember { mutableStateOf("") }
     var codeError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     // Show a QR straight away, and keep waiting for a phone to approve it.
-    LaunchedEffect(Unit) { session.startQr() }
+    LoadEffect(Unit) { session.startQr() }
     val qr = session.qr
-    LaunchedEffect(qr?.id) { if (qr != null) session.waitForPhone() }
+    LoadEffect(qr?.id) { if (qr != null) session.waitForPhone() }
 
     fun submit() {
         if (busy) return

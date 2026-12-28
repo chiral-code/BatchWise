@@ -96,6 +96,9 @@ object CartPushes {
      */
     fun listKey(from: String, to: String, tripId: String? = null) = if (tripId.isNullOrBlank()) "$from..$to" else "$from..$to@$tripId"
 
+    /** Marks for what's been put away after shopping, kept beside the list's own checks, so nobody puts the same things away twice. */
+    fun putAwayKey(listKey: String) = "away:$listKey"
+
     /**
      * The lines still to send. Store carts keep their contents and add up
      * quantities, so sending a list twice would double it. Reductions can't be

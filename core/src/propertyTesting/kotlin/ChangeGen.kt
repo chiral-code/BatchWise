@@ -102,6 +102,7 @@ object ChangeGen {
         { Change.RouteFood(food(), maybe { of("walmart", "kroger", "home") }) },
         { Change.UpsertExtraItem(ExtraItem(id("x"), word(), quantity = maybe { quantity() }, keep = flip())) }, { Change.DeleteExtraItem(id("x")) },
         { Change.UpsertStore(Store(of("walmart", "kroger"), word())) }, { Change.DeleteStore(of("walmart", "kroger")) }, { Change.SetDefaultStore(of("walmart", "kroger")) },
+        { Change.SetListCheck(of("week", "trip"), listOf(word(), word()), flip()) },
     )
 
     fun change(t: Tape): Change = t.of(KINDS)(t)

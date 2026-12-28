@@ -50,10 +50,12 @@ class HouseholdSimulationTest {
                 ApiJson.encodeToString(SyncChanges.serializer(), service.syncChanges(who, q.getValue("after").toLong(), q.getValue("limit").toInt())).also { trouble("changes") }
             }
             path == "/sync/snapshot" -> ApiJson.encodeToString(SyncSnapshot.serializer(), runBlocking { service.syncSnapshot(who) })
+            path.startsWith("/sync/head") -> ApiJson.encodeToString(io.github.wellnoted.batchwise.core.state.SyncPosition.serializer(), service.position(path.substringAfter("after=").toLong()))
             else -> throw IOException("not here: $path")
         }
 
         override fun post(path: String, body: String): String {
+            if (path == "/sync/known") return ApiJson.encodeToString(io.github.wellnoted.batchwise.core.state.SyncKnown.serializer(), service.syncKnown(who, ApiJson.decodeFromString(io.github.wellnoted.batchwise.core.state.SyncKnownRequest.serializer(), body).ids))
             check(path == "/sync/push")
             val result = try { runBlocking { service.syncPush(who, ApiJson.decodeFromString(SyncPush.serializer(), body)) } } catch (e: IllegalArgumentException) { throw SyncHttpException(400, e.message ?: "") }
             return ApiJson.encodeToString(SyncPushResult.serializer(), result).also { trouble("push") }
@@ -97,7 +99,7 @@ class HouseholdSimulationTest {
             plan = store.planEntries(from, to), inventory = store.inventory(), extras = store.extras(), ingredientMatches = store.confirmedMatches(),
             eaten = store.db.appQueries.allEaten().executeAsList().map { io.github.wellnoted.batchwise.core.state.EatenMark(it.entry_id, it.person_id, it.date) },
             recipeImages = store.photoPointers(), inventoryImages = store.inventoryPhotoPointers(), itemCategories = store.itemCategories(),
-            drinks = store.plannedDrinks(from, to), drinkCounts = store.drinkCounts(from, to), water = store.water(from, to),
+            drinks = store.plannedDrinks(from, to), drinkCounts = store.drinkCounts(from, to), water = store.water(from, to), listChecks = store.wholeSnapshot().data.listChecks,
         )))
     }
 
@@ -106,7 +108,7 @@ class HouseholdSimulationTest {
         fun parts(s: Snapshot) = with(s.data) {
             mapOf("recipes" to s.library.recipes, "foods" to s.library.foods, "household" to household, "plan" to plan, "inventory" to inventory, "extras" to extras,
                 "matches" to ingredientMatches, "eaten" to eaten, "recipe photos" to recipeImages, "item photos" to inventoryImages, "categories" to itemCategories,
-                "drinks" to drinks, "drink counts" to drinkCounts, "water" to water)
+                "drinks" to drinks, "drink counts" to drinkCounts, "water" to water, "check-offs" to listChecks)
         }
         val (x, y) = parts(a) to parts(b)
         return x.keys.filter { x[it] != y[it] }.joinToString("\n") { k ->

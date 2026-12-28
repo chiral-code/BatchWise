@@ -2,6 +2,7 @@ package io.github.wellnoted.batchwise.data
 
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageArea
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.inventory.Purchase
 import io.github.wellnoted.batchwise.core.people.Person
@@ -156,5 +157,73 @@ class KitchenTest {
         store.commit("Automatic", listOf(Kitchen.setCategory("beans", null)))
         assertTrue(Kitchen.load(store, catalog, today).allRows.first { it.item.id == "beans" }.category.source != "override", "Automatic puts the rules back")
         assertFailsWith<IllegalArgumentException> { Kitchen.addCategoryChanges((store.household() ?: io.github.wellnoted.batchwise.core.household.Household()), "beans", "produce", "🥬") }
+    }
+
+    /** Two freezers and a fridge, with something in each and a prepped meal in the garage. */
+    private fun twoFreezers(): Kitchen.View {
+        val store = memoryStore()
+        val catalog = AppCatalog(store, testFoods())
+        fun item(id: String, name: String, at: StorageLocation, area: String? = null, level: StockLevel = StockLevel.IN_STOCK, note: String? = null) =
+            Change.UpsertInventoryItem(InventoryItem(id, name, quantity = Quantity(1.0, MeasureUnit.ITEM), location = at, areaId = area, level = level, note = note, added = today))
+        store.commit("Areas", listOf(Change.UpsertStorageArea(StorageArea("garage", "Garage freezer", StorageLocation.FREEZER))))
+        store.commit(
+            "Stock",
+            listOf(
+                item("peas", "Frozen peas", StorageLocation.FREEZER),
+                item("bread", "Sourdough bread", StorageLocation.FREEZER, "garage"),
+                item("chicken", "Chicken thighs", StorageLocation.FREEZER, "garage", note = "for the bread soup"),
+                item("milk", "Milk", StorageLocation.FRIDGE),
+                item("crumbs", "Breadcrumbs", StorageLocation.PANTRY, level = StockLevel.OUT),
+                Change.UpsertInventoryItem(box("stew", null).copy(location = StorageLocation.FREEZER, areaId = "garage")),
+            ),
+        )
+        ThisPhone.set(store, null)
+        return Kitchen.load(store, catalog, today)
+    }
+
+    @Test
+    fun eachStorageAreaIsItsOwnSection() {
+        val v = twoFreezers()
+        assertEquals(
+            listOf("Fridge" to listOf("milk"), "Freezer" to listOf("peas"), "Garage freezer" to listOf("chicken", "bread")),
+            v.byArea.map { a -> a.area.name to a.rows.map { it.item.id } },
+        )
+        val counts = v.areaCounts().associate { it.area.name to it.count }
+        assertEquals(3, counts["Garage freezer"], "its prepped meal counts too")
+        assertEquals(1, counts["Pantry"], "something that ran out still belongs to its area")
+        assertEquals(0, counts["Other"], "an empty area is listed")
+        assertEquals(v.allRows.size, counts.values.sum())
+    }
+
+    @Test
+    fun choosingAnAreaFiltersEverySection() {
+        val v = twoFreezers()
+        val garage = v.inArea("garage")
+        assertEquals(setOf("bread", "chicken", "stew"), garage.allRows.map { it.item.id }.toSet())
+        assertEquals(listOf("stew"), garage.prepped.map { it.item.id })
+        assertEquals(listOf("Garage freezer"), garage.byArea.map { it.area.name })
+        assertTrue(v.inArea("area-other").isEmpty)
+        assertEquals(v, v.inArea(null))
+    }
+
+    @Test
+    fun itemsWhoseTypeHasNoAreaStillShow() {
+        val v = twoFreezers()
+        val noFridge = v.copy(areas = v.areas.filter { it.type != StorageLocation.FRIDGE })
+        assertEquals("Fridge" to listOf("milk"), noFridge.byArea.last().let { a -> a.area.name to a.rows.map { it.item.id } })
+        assertEquals(1, noFridge.areaCounts().last().count)
+    }
+
+    @Test
+    fun searchFindsItemsInEveryAreaByNameAndNote() {
+        val v = twoFreezers()
+        fun ids(q: String) = v.search(q).map { it.item.id }
+        assertEquals(listOf("chicken", "bread", "crumbs"), ids(" BREAD "), "in stock by name, what ran out last")
+        assertEquals(listOf("bread"), ids("bread sour"), "every word, in any order")
+        assertEquals(listOf("stew"), ids("zorblax"))
+        assertEquals(listOf("milk"), ids("mi"))
+        assertTrue(ids("tofu").isEmpty())
+        assertTrue(ids("  ").isEmpty())
+        assertEquals(listOf("chicken", "bread"), v.inArea("garage").search("bread").map { it.item.id })
     }
 }

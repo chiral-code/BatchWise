@@ -1,15 +1,13 @@
 package io.github.wellnoted.batchwise.data
 
-import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -33,9 +31,7 @@ import java.util.concurrent.TimeUnit
  */
 class ThawWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return@withContext Result.success()
+        if (!canRemind(applicationContext)) return@withContext Result.success()
         val c = applicationContext.container
         val today = LocalDate.now()
         val hour = LocalTime.now().hour
@@ -99,6 +95,14 @@ class ThawWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         private const val FROM_HOUR = 16
         private const val UNTIL_HOUR = 22
         private const val META_TOLD = "thaw_told"
+
+        /** Whether these reminders reach the person: notifications allowed, and neither kind turned off in the phone's settings. */
+        fun canRemind(context: Context): Boolean {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+            if (Build.VERSION.SDK_INT < 26) return true
+            val nm = context.getSystemService(NotificationManager::class.java)
+            return listOf(THAW_CHANNEL, BATCH_CHANNEL).none { nm.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE }
+        }
 
         /**
          * Calls [notify] when [ids] has something not yet told today (by [metaKey]), and records it.

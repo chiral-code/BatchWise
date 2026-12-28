@@ -10,6 +10,7 @@ import io.github.wellnoted.batchwise.server.auth.BrowserLogin
 import io.github.wellnoted.batchwise.server.auth.OAuthState
 import io.github.wellnoted.batchwise.server.auth.PairingCode
 import io.github.wellnoted.batchwise.server.auth.TokenRecord
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -120,7 +121,8 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
 
     init {
         Files.createDirectories(dir)
-        snapshot = readSnapshot()
+        // The backup command opens the folder beside a running server, which mustn't be halfway through replacing the files.
+        snapshot = runBlocking { locked { readSnapshot() } }
         proposals = read(proposalsFile, ListSerializer(Proposal.serializer())) ?: emptyList()
     }
 
@@ -157,7 +159,8 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
     /** A light index of the audit log. Full events (which can be large, e.g. a whole import) stay on disk. */
     data class AuditIndex(
         val seq: Long, val id: String, val at: String, val summary: String, val actorName: String,
-        val keys: Set<String>, val undoOf: String?, val deviceId: String?, val parts: List<String> = emptyList(),
+        val keys: Set<String>, val undoOf: String?, val deviceId: String?,
+        val batchIds: List<String> = emptyList(),
     )
 
     val lastSeq: Long get() = audit.lastSeq
@@ -176,7 +179,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
     /** One batch of changes to commit, which becomes one audit event. */
     data class Pending(
         val actorId: String, val actorName: String, val summary: String, val changes: List<Change>, val at: String,
-        val deviceId: String? = null, val proposalId: String? = null, val undoOf: String? = null, val parts: List<String> = emptyList(),
+        val deviceId: String? = null, val proposalId: String? = null, val undoOf: String? = null, val batchIds: List<String> = emptyList(),
     )
 
     /**
@@ -219,7 +222,7 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
             AuditEvent(
                 at = p.at, actorId = p.actorId, actorName = p.actorName, summary = p.summary,
                 changes = p.changes.map { it.describe() }, proposalId = p.proposalId, id = UUID.randomUUID().toString(), seq = firstSeq + i,
-                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), undoOf = p.undoOf, deviceId = p.deviceId, parts = p.parts,
+                applied = records, inverse = inverses.asReversed().flatten(), keys = keys.toList(), undoOf = p.undoOf, deviceId = p.deviceId, batchIds = p.batchIds,
             )
         }
         val decided = proposalsUpdate?.invoke(proposals, events.last().id)
@@ -326,6 +329,11 @@ class FileStore(private val dir: Path, private val step: (String) -> Unit = {}) 
 
     /** The newest [limit] events. */
     fun readAudit(limit: Int): List<AuditEvent> = audit.read { all -> (maxOf(0, all.size - limit) until all.size).toList() }
+
+    /** The last [limit] events a person would look for in the history, oldest first: all but check-offs on a shopping list. */
+    fun history(limit: Int): List<AuditEvent> = audit.read { all ->
+        all.indices.reversed().asSequence().filterNot { Change.SetListCheck.isOnly(all[it].keys) }.take(limit).toList().asReversed()
+    }
 
     fun auditAfter(seq: Long, limit: Int): List<AuditEvent> =
         audit.read { all -> all.indices.filter { all[it].seq > seq }.take(limit) }

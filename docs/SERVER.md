@@ -34,7 +34,8 @@ On Windows, run it with the release launcher so a rebuild can't break the runnin
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BATCHWISE_DATA_DIR` | `./data` (`/data` in Docker) | Where the JSON files live. Back up this folder. |
+| `BATCHWISE_DATA_DIR` | `./data` (`/data` in Docker) | Where the JSON files live. The server also makes daily copies of the household ([Backups](#backups)). To keep the whole server, tokens and history included, back up this folder. After restoring the folder from a backup, open each phone once: it sends back what it had changed since ([SYNC.md](SYNC.md#a-servers-data-folder-restored-from-a-backup-or-replaced)). |
+| `BATCHWISE_BACKUP_DIR` | `<data dir>/backups` | Where the daily copies go. Best on another disk: then every photo is copied there too, and the folder is enough by itself to bring the household back ([Backups](#backups)). |
 | `BATCHWISE_PORT` | `8484` | HTTP port |
 | `BATCHWISE_HOST` | `0.0.0.0` | Bind address |
 | `BATCHWISE_ALLOWED_HOSTS` | *(none)* | Comma-separated host names clients use, e.g. `nas.tail1234.ts.net`. MCP rejects other `Host` headers to block DNS-rebinding attacks. `localhost` is always allowed. `*` disables the check. |
@@ -401,6 +402,44 @@ lock files (some network shares can't), the server says so in its log.
 
 Only `--admin` (device) tokens can approve proposals, undo, sync, export the
 library or read the audit log.
+
+## Backups
+
+A backup is one zip file with the whole household: recipes and their photos, foods, people, plans, what was eaten, the
+kitchen, the shopping list, stores, products and settings. [FORMAT.md](FORMAT.md#backup-files) describes it. A file from
+a phone and a file from the server are the same kind and can be restored on either.
+
+Not in a backup: history, tokens and signed-in browsers, store and assistant keys, proposals still waiting, and what was
+already sent to store carts. To keep those too, copy the data folder.
+
+**Download one** in the web app under Settings > Backup, or on the server:
+
+```sh
+batchwise-server backup household.zip     # or - for standard output
+```
+
+**Daily copies.** Each day something changed, the server saves a copy by itself. It keeps the last 7 days that have one,
+the last 8 weeks, and the last 5 copies made before a restore. These copies have no photos in them, because the server
+never deletes a photo; downloading one puts its photos back in. With `BATCHWISE_BACKUP_DIR` set, each photo is also copied
+once into `images/` in that folder. Without it, the copies are on the same disk as everything else and don't help when that
+disk fails.
+
+**Restore one** in the web app or in the phone app (Settings > Back up and restore). It shows what would come back, change
+and be removed before anything happens. A restore is one ordinary change: phones get it by syncing, and it can be undone.
+What was there before is saved as a copy first. Photos the backup names but doesn't have are left as they are now.
+
+To move to a new server, restore a backup there, then connect each phone to it.
+
+| Request | Does |
+| --- | --- |
+| `GET /api/backup` | The household as it is now, as a zip |
+| `GET /api/backups` | The copies the server keeps, newest first |
+| `GET /api/backups/{id}` | One of them, with its photos put back in |
+| `GET /api/backups/{id}/preview` | What restoring it would do |
+| `POST /api/backups` | Takes a backup file as the request body and answers with its `id` and the same preview. Nothing changes yet, and the file is dropped after an hour. |
+| `POST /api/backups/{id}/restore` | Restores it. Answers with the `auditId` to undo it by, or none when nothing had to change. |
+
+All of them need a household device token. Agents get `403`.
 
 ## Reach it over Tailscale
 
@@ -806,7 +845,7 @@ The server lists only the tools a token's scopes allow.
 | `what_can_i_cook` | Ready and almost-ready recipes (one or two things missing), one per dish: ready first, then what uses up items going off, recently cooked ones later, then the quickest. Staples never count as missing. |
 | `record_cooking`, `weigh_batch`, `mark_eaten` | Cooking as an event: ingredients come out, planned meals are marked cooked, and portions for later days are boxed as per-person leftovers (frozen when they'd outlast the fridge). Eating a meal cooked ahead takes its container. |
 | `link_inventory` | Link items without a food to the food their name clearly means; the rest go to `list_pending_matches` |
-| `build_shopping_list` | Any date range (`trip` takes a trip id for that party's list: just its meals, nothing taken off for what's at home),  past days included, minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out. |
+| `build_shopping_list` | Any date range (`trip` takes a trip id for that party's list: just its meals, nothing taken off for what's at home), minus what's at home (counts, opened packs as "check you have", only food that keeps until the meal), plus items added by hand and regulars running low, grouped by store and aisle. Meals already cooked are left out, and so are meals on days already past unless every date asked for is past. A batch (meals of one recipe with the same `cookOn`) is bought whole on the list its first day is on. `notes` says how many meals were left out or added. |
 | `add_to_list`, `list_extra_items`, `remove_from_list` | Things to buy that no recipe needs (coffee, toilet paper). Optional quantity, food (merges with recipe needs), store, aisle, note, `keep` for regulars and `for_date`. Inventory never cancels them. `trip` puts them on that trip's own list (`list_extra_items` with `trip` shows it; without, the household's): the two never share items. |
 | `walmart_cart_links` | Add-to-cart links for the Walmart part of the list, with `lines` (sku, quantity in packages, `quantity_uncertain` when the count is a guess) and optional `quantities` overrides. Long lists are split into several links, with a note giving totals. `trip` builds the trip's own list and records what was sent under the trip's own key |
 | `kroger_cart` | Add the Kroger part of the list to the connected Kroger cart (`dry_run` first). `status` is `added`, `dry_run`, `nothing_new`, `not_connected` (with `authorize_url`) or `kroger_off`; `lines` as for `walmart_cart_links`; `trip` as there |
@@ -831,7 +870,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Area | Endpoints |
 | --- | --- |
 | Health | `GET /health` |
-| Household | `GET /household` |
+| Household | `GET /household` · `DELETE /household/people/{id}` (household devices: takes someone out of the household and off meals and drinks from today on that they haven't had) |
 | Recipes | `GET /recipes?q=&tag=` · `GET /recipes/{id}` · `GET /recipes/{id}/portions?people=a,b&date=&occasion=` · `POST /recipes` · `DELETE /recipes/{id}` |
 | Import | `POST /import/url {"url": …}` · `POST /import/app-export?servingKcal=` (body: another app's export `recipes.json`. One serving defaults to the household members' combined dinner.) |
 | Library | `GET /library/export` · `POST /library/import` (BatchWise JSON) |
@@ -842,7 +881,7 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Processes | `GET /processes?all=` · `GET /processes/attention?within=` · `GET /processes/templates` · `POST /processes` (the `start_process` body) · `POST /processes/{id}/log {"type": "check", "taste": "tart", "ph": 3.2, "next_in_days": 2}` · `POST /processes/{id}/advance {"stage": "Second ferment", "amount": 6}` · `POST /processes/{id}/finish {"location": "fridge"}` · `POST /processes/{id}/discard {"reason": "mould"}` |
 | Cooking | `GET /cookable?people=a,b&servings=&limit=&all=` · `POST /cook` (the `record_cooking` body) · `POST /plan/{id}/eaten {"people": […], "eaten": true}` · `GET /barcode/{code}` |
 | Decisions | `GET /decisions?limit=&offset=` · `POST /decisions {"answers": [{"name": …, "foodId": … or "none"}]}` |
-| Shopping | `GET /shopping-list?from=&to=&subtractInventory=&trip=` · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=&trip=` · `GET /kroger/status` · `GET /kroger/locations?zip=` · `POST /kroger/location` · `POST /kroger/authorize` (returns `{url}`) · `GET /kroger/callback` (public, one-use `state`) · `POST /kroger/cart` (`{lines:[{sku,quantity,name}]}`; 409 `not_connected`) · `POST /kroger/disconnect` |
+| Shopping | `GET /shopping-list?from=&to=&subtractInventory=&trip=` (with `checked` and `putAway`, the keys of the lines checked off and put away) · `POST /lists/checks` (household devices: `{from,to,items,checked,trip,putAway}`) · `GET /carts/walmart?from=&to=&onlyNew=&markPushed=&reset=&trip=` · `GET /kroger/status` · `GET /kroger/locations?zip=` · `POST /kroger/location` · `POST /kroger/authorize` (returns `{url}`) · `GET /kroger/callback` (public, one-use `state`) · `POST /kroger/cart` (`{lines:[{sku,quantity,name}]}`; 409 `not_connected`) · `POST /kroger/disconnect` |
 | Proposals | `GET /proposals?status=pending` · `GET /proposals/{id}` · `POST /proposals/{id}/approve` · `POST /proposals/{id}/reject` |
 | Audit & undo | `GET /audit?limit=` · `POST /audit/{id}/undo?force=` |
 | Lists | `GET /lists/extras[?trip=]` · `POST /lists/extras[?trip=]` (array of items; `trip` puts them all on that trip's list) · `DELETE /lists/extras/{id}` |
@@ -850,7 +889,8 @@ The API is under `/api`, uses JSON throughout, and reuses the shapes from
 | Workbook | `GET /export/workbook.xlsx?from=&to=&trip=&units=us\|metric` (the formatted xlsx, a `Content-Disposition` download with its file name; same access and 366-day cap as the CSV routes) |
 | Devices | `POST /pairing[?person=]` · `POST /pair` (public) · `GET /devices` · `PATCH /devices/{id\|me}` · `DELETE /devices/{id}` |
 | Photos | `PUT /images/{sha256}` · `GET /images/{sha256}` · `HEAD /images/{sha256}` · `GET /images/missing?have=` · `POST /images/missing` (device tokens only, see [Recipe photos](#recipe-photos)) |
-| Sync | `GET /sync/snapshot` · `GET /sync/photos` · `GET /sync/changes?after=` · `POST /sync/push` (see [SYNC.md](SYNC.md)) |
+| Backups | `GET /backup` · `GET /backups` · `POST /backups` · `GET /backups/{id}` · `GET /backups/{id}/preview` · `POST /backups/{id}/restore` (device tokens only, see [Backups](#backups)) |
+| Sync | `GET /sync/snapshot` · `GET /sync/photos` · `GET /sync/changes?after=` · `POST /sync/push` · `POST /sync/known` (which of a phone's edits the server already has) (see [SYNC.md](SYNC.md)) |
 
 To import another app's recipe export from the machine that has it:
 
@@ -1018,6 +1058,8 @@ freezer), and "still have it" is `mark_inventory_checked`.
    are listed.
 2. The planned meals are marked cooked (`PlanEntry.cookedOn`). Shopping
    lists and prep sessions then leave them out.
+   `PlanEntry.cookOn` is the day a batch is planned to be cooked, set by
+   `create_plan` and `swap_plan_chunk` and left out of the JSON when null.
 3. Portions for later days go in as leftover containers, one item per
    person and sized to them (`personId`; `portionGrams` when
    `cooked_grams` gives the batch weight). Ones eaten after the recipe's

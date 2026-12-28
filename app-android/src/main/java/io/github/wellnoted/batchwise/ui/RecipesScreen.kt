@@ -54,9 +54,14 @@ import java.io.File
  */
 data class PickTarget(val date: String, val occasionId: String, val replacing: String? = null, val personId: String? = null)
 
+/** [only] narrows the list to one row of the Recipes tab, in that row's order. */
 @Composable
-fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> Unit, onBack: (() -> Unit)? = null) {
-    val all by rememberQuery { store.recipeIndex().let { it.summaries to it.groups } }
+fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> Unit, onBack: (() -> Unit)? = null, only: SectionTarget? = null) {
+    val all by rememberQuery(only) {
+        val index = store.recipeIndex()
+        if (only == null) index.summaries to index.groups
+        else HomeModel.load(store).dishes(only.section, only.kind).mapNotNull { index.groupOf(it.id) }.let { gs -> gs.flatMap { it.members } to gs }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var mealPrepOnly by rememberSaveable { mutableStateOf(false) }
     var needsMatching by rememberSaveable { mutableStateOf(false) }
@@ -76,7 +81,7 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
 
     val list = all?.first
     val groups = all?.second.orEmpty()
-    val title = if (pick != null) "Pick for ${Dates.day(Dates.parse(pick.date))}" else "Recipes"
+    val title = if (pick != null) "Pick for ${Dates.day(Dates.parse(pick.date))}" else only?.let { it.section.title(it.kind) } ?: "Recipes"
     sharing?.let { ids -> ShareRecipesDialog(ids) { sharing = null; selecting = false; selected = emptyList() } }
     if (sharingAll) ShareRecipesDialog(null) { sharingAll = false }
     androidx.activity.compose.BackHandler(selecting) { selecting = false; selected = emptyList() }
@@ -92,7 +97,7 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
                         IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem(text = { Text("Select recipes to share") }, onClick = { menu = false; selecting = true })
-                            DropdownMenuItem(text = { Text("Share all recipes") }, onClick = { menu = false; sharingAll = true })
+                            if (only == null) DropdownMenuItem(text = { Text("Share all recipes") }, onClick = { menu = false; sharingAll = true })
                         }
                     }
                 }
@@ -100,6 +105,7 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
         },
     ) { pad ->
         if (list == null) return@ScreenScaffold Loading(Modifier.padding(pad))
+        if (list.isEmpty() && only != null) return@ScreenScaffold EmptyState("Nothing here now", "No recipes are in this list anymore.", Modifier.padding(pad))
         if (list.isEmpty()) {
             return@ScreenScaffold EmptyState(
                 "No recipes yet",
@@ -135,15 +141,18 @@ fun RecipesScreen(pick: PickTarget?, onOpen: (String) -> Unit, onImport: () -> U
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
             ) {
-                item { FilterChip(category == null, { category = null }, label = { Text("All") }) }
-                items(MealCategory.entries) { k -> FilterChip(category == k, { category = if (category == k) null else k }, label = { Text(k.label, maxLines = 1, softWrap = false) }) }
-                item { FilterChip(mealPrepOnly, { mealPrepOnly = !mealPrepOnly }, label = { Text("Meal prep") }) }
+                // One row of the tab is already one kind of dish.
+                if (only == null) item { FilterChip(category == null, { category = null }, label = { Text("All") }) }
+                if (only == null) items(MealCategory.entries) { k -> FilterChip(category == k, { category = if (category == k) null else k }, label = { Text(k.label, maxLines = 1, softWrap = false) }) }
+                if (only?.section != RecipeSection.MEAL_PREP) item { FilterChip(mealPrepOnly, { mealPrepOnly = !mealPrepOnly }, label = { Text("Meal prep") }) }
                 item { FilterChip(needsMatching, { needsMatching = !needsMatching }, label = { Text("Needs matching") }) }
                 item { FilterChip(showVariants, { showVariants = !showVariants }, label = { Text("Every version") }) }
                 items(tags) { t -> FilterChip(tag == t, { tag = if (tag == t) null else t }, label = { Text(t) }) }
             }
+            val grouped = if (showVariants) 0 else list.size - groups.size
             Text(
-                "${shown.size} ${if (showVariants) "recipes" else "dishes"}" + if (!showVariants) " · ${list.size - groups.size} other versions grouped under their dish" else "",
+                "${shown.size} " + (if (showVariants) "recipe" else "dish").let { if (shown.size == 1) it else if (showVariants) "recipes" else "dishes" } +
+                    if (grouped > 0) " · $grouped other version${if (grouped == 1) "" else "s"} grouped under their dish" else "",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )

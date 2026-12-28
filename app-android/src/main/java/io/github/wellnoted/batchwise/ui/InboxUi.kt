@@ -1,10 +1,5 @@
 package io.github.wellnoted.batchwise.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -31,6 +26,7 @@ import androidx.compose.material.icons.outlined.Grain
 import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import io.github.wellnoted.batchwise.ui.theme.Card
@@ -57,10 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import io.github.wellnoted.batchwise.data.Inbox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -190,9 +184,12 @@ private fun Inbox.Kind.icon(): ImageVector = when (this) {
     Inbox.Kind.NAME -> Icons.Outlined.Label
     Inbox.Kind.PROPOSAL -> Icons.Outlined.FactCheck
     Inbox.Kind.CALORIES -> Icons.Outlined.Balance
+    Inbox.Kind.UPDATE -> Icons.Outlined.SystemUpdate
 }
 
 /** Everything the kitchen wants from you. Tapping one marks it read and goes to it. */
+private const val REMINDS_OF = "when to take food out of the freezer, start soaking beans or check on a batch"
+
 @Composable
 fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
     val c = appContainer()
@@ -210,26 +207,29 @@ fun InboxScreen(onBack: () -> Unit, onOpen: (Inbox.Target) -> Unit) {
         },
     ) { pad ->
         val (notices, read) = data ?: return@ScreenScaffold Loading(Modifier.padding(pad))
-        if (notices.isEmpty()) return@ScreenScaffold EmptyState("All caught up", "Thawing, ferments, quick checks and things to name show up here.", Modifier.padding(pad))
-        val unread = notices.filter { it.id !in read }
-        val earlier = notices.filter { it.id in read }
+        if (notices.isEmpty()) return@ScreenScaffold Column(Modifier.padding(pad)) {
+            RemindersOff(REMINDS_OF, Modifier.padding(16.dp))
+            EmptyState("All caught up", "Thawing, ferments, quick checks and things to name show up here.")
+        }
+        val (unread, earlier) = Inbox.sections(notices, read)
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-            item { RemindMeRow() }
+            item { RemindersOff(REMINDS_OF, Modifier.padding(16.dp)) }
             listOf("New" to unread, "Earlier" to earlier).forEach { (title, list) ->
                 if (list.isNotEmpty()) item(key = title) {
                     SectionCard(title) {
-                        Inbox.grouped(list).forEachIndexed { i, entry ->
+                        list.forEachIndexed { i, entry ->
                             if (i > 0) HorizontalDivider(Modifier.padding(start = 64.dp))
-                            fun open(n: Inbox.Notice) {
+                            fun open(n: Inbox.Notice, ids: List<String> = listOf(n.id)) {
                                 scope.launch {
-                                    withContext(Dispatchers.IO) { Inbox.markRead(c.store, listOf(n.id), notices.map { it.id }) }
+                                    withContext(Dispatchers.IO) { Inbox.markRead(c.store, ids, notices.map { it.id }) }
                                     // Prep opens its sheet here; the rest go to their screen.
                                     (n.target as? Inbox.Target.Prep)?.let { prep = it } ?: onOpen(n.target)
                                 }
                             }
                             when (entry) {
                                 is Inbox.Entry.Single -> NoticeRow(entry.notice, unread = entry.notice.id !in read, onDismiss = { scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, entry.notice.id) } }) { open(entry.notice) }
-                                is Inbox.Entry.Group -> NoticeGroup(entry, read, onDismiss = { n -> scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }, onOpen = ::open)
+                                is Inbox.Entry.Group -> NoticeGroup(entry, read, onDismiss = { n -> scope.launch(Dispatchers.IO) { Inbox.dismiss(c.store, n.id) } }, onOpen = { n -> open(n) })
+                                is Inbox.Entry.Rollup -> NoticeRow(entry.notice, unread = entry.ids.any { it !in read }) { open(entry.notice, entry.ids) }
                             }
                         }
                     }
@@ -281,17 +281,5 @@ private fun NoticeRow(n: Inbox.Notice, unread: Boolean, onDismiss: () -> Unit = 
         if (unread) Box(Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
         if (n.dismissable) TextButton(onClick = onDismiss) { Text("Not now") }
         else Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** Offers phone notifications too (Android 13+ asks once). */
-@Composable
-private fun RemindMeRow() {
-    if (Build.VERSION.SDK_INT < 33) return
-    val context = LocalContext.current
-    var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-    if (!granted) TextButton(onClick = { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, Modifier.padding(horizontal = 8.dp)) {
-        Text("Also send these as phone notifications")
     }
 }

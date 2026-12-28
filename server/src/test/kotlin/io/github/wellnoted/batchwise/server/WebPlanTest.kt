@@ -1,6 +1,9 @@
 package io.github.wellnoted.batchwise.server
 
 import io.github.wellnoted.batchwise.core.food.Food
+import io.github.wellnoted.batchwise.core.household.Attendee
+import io.github.wellnoted.batchwise.core.household.MealSource
+import io.github.wellnoted.batchwise.core.household.PlanEntry
 import io.github.wellnoted.batchwise.core.nutrition.Nutrients
 import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.recipe.Recipe
@@ -145,6 +148,22 @@ class WebPlanTest {
 
         assertEquals(HttpStatusCode.OK, tool("remove_meal", """{"entry_id":"$newId"}""").status)
         assertTrue(day().meals().isEmpty())
+    }
+
+    @Test
+    fun aLeftoverMealHasItsRecipesNameAndPortion() = withBrowser {
+        BatchWiseService(store).submit(Principal.admin("setup", "setup"), "leftovers", listOf(
+            // The box is gone; the meal still says what it was.
+            Change.UpsertPlanEntry(PlanEntry("lo", today, "lunch", MealSource.Leftover("gone", "bowl"), listOf(Attendee("thomas")))),
+            Change.UpsertPlanEntry(PlanEntry("lo2", today, "dinner", MealSource.Leftover("gone"), listOf(Attendee("thomas")))),
+        ))
+        val (known, unknown) = day().meals().sortedBy { it["entryId"]!!.jsonPrimitive.content }
+        assertEquals("leftover" to "Chicken Rice Bowl", known["kind"]!!.jsonPrimitive.content to known["title"]!!.jsonPrimitive.content)
+        val kcal = known["portions"]!!.jsonArray.single().jsonObject.num("kcal")
+        assertTrue(kcal > 300, "$kcal")
+        assertEquals("Leftovers", unknown["title"]!!.jsonPrimitive.content)
+        assertEquals(kcal, day().person("thomas").num("plannedKcal"), 1e-6)
+        assertTrue("bowl" !in client.get("/api/shopping-list?from=$today&to=$today") { header(HttpHeaders.Cookie, cookie) }.bodyAsText().lowercase())
     }
 
     @Test

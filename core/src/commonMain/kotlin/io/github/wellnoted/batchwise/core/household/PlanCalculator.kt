@@ -149,6 +149,25 @@ class PlanCalculator(
     fun targetFor(entry: PlanEntry, personId: String): MacroTarget? =
         targetFor(personId, entry.date, entry.occasionId)?.let { t -> mealFraction(entry, personId).let { f -> if (f == 1.0) t else t * f } }
 
+    /**
+     * The portions to show for [recipeId] at [occasionId] on [date] for [attendees],
+     * for a screen that isn't looking at a plan entry of its own. When the plan
+     * already has that recipe at that occasion (or [entryId] names it), that
+     * entry is the one being sized: sizing a throwaway copy beside it would count
+     * the meal twice and give each person half of the occasion's target. Without
+     * one, the recipe is sized as a meal that would be added to the occasion.
+     */
+    fun portionsAt(
+        recipeId: String, date: IsoDate, occasionId: String, attendees: List<Attendee>,
+        entryId: String? = null, problems: MutableList<PlanProblem> = mutableListOf(),
+    ): EntryPortions? {
+        val planned = plan.firstOrNull { it.id == entryId }
+            ?: plan.firstOrNull { it.date == date && it.occasionId == occasionId && (it.source as? MealSource.FromRecipe)?.recipeId == recipeId }
+        val entry = planned?.copy(attendees = attendees)
+            ?: PlanEntry("preview", date, occasionId, MealSource.FromRecipe(recipeId), attendees)
+        return portions(entry, problems)
+    }
+
     fun portions(entry: PlanEntry, problems: MutableList<PlanProblem> = mutableListOf()): EntryPortions? {
         val source = entry.source as? MealSource.FromRecipe ?: return null
         val recipe = recipes(source.recipeId) ?: run {
@@ -179,21 +198,24 @@ class PlanCalculator(
 
     /**
      * Shopping demands for the given entries. The caller picks the entries:
-     * any date range, past days included.
+     * any date range, past days included. [usedOn] is the day a meal's
+     * ingredients are used, when that isn't the day it's eaten: a batch's are
+     * all used the day it's cooked
+     * ([io.github.wellnoted.batchwise.core.planning.CookDays.usedOn]).
      */
-    fun demands(entries: List<PlanEntry>, problems: MutableList<PlanProblem> = mutableListOf()): List<Demand> =
+    fun demands(entries: List<PlanEntry>, problems: MutableList<PlanProblem> = mutableListOf(), usedOn: (PlanEntry) -> IsoDate = { it.date }): List<Demand> =
         entries.flatMap { entry ->
             val ep = portions(entry, problems) ?: return@flatMap emptyList()
             val portioned = ep.portions.flatMap { p ->
                 val quantities = p.quantities()
                 ep.recipe.ingredients.mapIndexed { i, ing ->
-                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = entry.date)
+                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = usedOn(entry))
                 }
             }
             val asWritten = ep.byServings.flatMap { a ->
                 val quantities = ep.asWritten(a)
                 ep.recipe.ingredients.mapIndexed { i, ing ->
-                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = entry.date)
+                    Demand(name = ing.name, foodId = ing.foodId, quantity = quantities[i], sourceRef = entry.id, date = usedOn(entry))
                 }
             }
             portioned + asWritten

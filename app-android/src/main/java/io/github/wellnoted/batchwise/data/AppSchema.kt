@@ -16,7 +16,7 @@ import io.github.wellnoted.batchwise.db.AppDatabase
  * Later changes: bump [VERSION] and add a step to [migrate].
  */
 object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
-    const val VERSION = 6L
+    const val VERSION = 7L
 
     override val version: Long = VERSION
 
@@ -28,6 +28,7 @@ object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
         if (oldVersion < 4) driver.execute(null, "CREATE TABLE IF NOT EXISTS extra_item (id TEXT NOT NULL PRIMARY KEY, json TEXT NOT NULL)", 0)
         if (oldVersion < 5) upgradeToV5(driver)
         if (oldVersion < 6) driver.execute(null, "CREATE TABLE IF NOT EXISTS water_day (person_id TEXT NOT NULL, date TEXT NOT NULL, adds TEXT NOT NULL, PRIMARY KEY (person_id, date))", 0)
+        if (oldVersion < 7) upgradeToV7(driver)
         callbacks.filter { it.afterVersion in oldVersion until newVersion }.forEach { it.block(driver) }
         return QueryResult.Unit
     }
@@ -64,6 +65,13 @@ object AppSchema : SqlSchema<QueryResult.Value<Unit>> {
             "CREATE INDEX IF NOT EXISTS planned_drink_date ON planned_drink(date)",
             "CREATE TABLE IF NOT EXISTS drink_count (drink_id TEXT NOT NULL, person_id TEXT NOT NULL, count REAL NOT NULL, PRIMARY KEY (drink_id, person_id))",
         ).forEach { driver.execute(null, it, 0) }
+    }
+
+    /** Version 7: an id for each batch still to be sent, and which records were last changed from elsewhere. */
+    fun upgradeToV7(driver: SqlDriver) {
+        addColumnIfMissing(driver, "change_log", "batch_id", "TEXT")
+        driver.execute(null, "UPDATE change_log SET batch_id = lower(hex(randomblob(16))) WHERE pushed = 0 AND batch_id IS NULL", 0)
+        driver.execute(null, "CREATE TABLE IF NOT EXISTS remote_touch (key TEXT NOT NULL PRIMARY KEY, after_id INTEGER NOT NULL)", 0)
     }
 
     private fun addColumnIfMissing(driver: SqlDriver, table: String, column: String, type: String) {

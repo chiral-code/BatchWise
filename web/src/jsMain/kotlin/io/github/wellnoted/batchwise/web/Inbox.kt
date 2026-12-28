@@ -52,10 +52,24 @@ interface ReadStore {
     fun write(ids: Set<String>)
 }
 
+/** `localStorage`, which can be missing or refuse (private windows); then the marks last until the page closes. */
 class LocalReadStore(private val key: String = "bw-inbox-read") : ReadStore {
-    private val checks = LocalCheckStore()
-    override fun read() = checks.read(key)
-    override fun write(ids: Set<String>) = checks.write(key, ids)
+    private var memory = emptySet<String>()
+
+    override fun read(): Set<String> = try {
+        kotlinx.browser.window.localStorage.getItem(key)?.split('\n')?.filter { it.isNotEmpty() }?.toSet() ?: memory
+    } catch (_: Throwable) {
+        memory
+    }
+
+    override fun write(ids: Set<String>) {
+        memory = ids
+        try {
+            if (ids.isEmpty()) kotlinx.browser.window.localStorage.removeItem(key) else kotlinx.browser.window.localStorage.setItem(key, ids.joinToString("\n"))
+        } catch (_: Throwable) {
+            // Kept in memory only.
+        }
+    }
 }
 
 /** Runs [block], turning the server's refusals into a message; signing out (401) and cancelling go up. */

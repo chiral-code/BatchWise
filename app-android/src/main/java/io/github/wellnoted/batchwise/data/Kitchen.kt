@@ -5,6 +5,8 @@ import io.github.wellnoted.batchwise.core.household.Household
 import io.github.wellnoted.batchwise.core.household.InventoryItem
 import io.github.wellnoted.batchwise.core.household.IsoDate
 import io.github.wellnoted.batchwise.core.household.StockLevel
+import io.github.wellnoted.batchwise.core.household.StorageArea
+import io.github.wellnoted.batchwise.core.household.StorageAreas
 import io.github.wellnoted.batchwise.core.household.StorageLocation
 import io.github.wellnoted.batchwise.core.household.StoreCategoryDef
 import io.github.wellnoted.batchwise.core.inventory.CategoryList
@@ -87,6 +89,9 @@ object Kitchen {
         val portions: Int get() = rows.sumOf { (it.item.quantity?.amount ?: 1.0).toInt().coerceAtLeast(1) }
     }
 
+    /** One of the household's storage areas and the ordinary stock in it. */
+    data class AreaStock(val area: StorageArea, val rows: List<Row>)
+
     /** A filter chip: a category the household has items in, with how many. */
     data class Chip(val id: String, val name: String, val emoji: String, val count: Int)
 
@@ -103,7 +108,7 @@ object Kitchen {
         /** Ordinary stock by place, not out. */
         val byLocation: Map<StorageLocation, List<Row>>,
         /** The household's storage areas, to name where each item is. */
-        val areas: List<io.github.wellnoted.batchwise.core.household.StorageArea> = io.github.wellnoted.batchwise.core.household.StorageAreas.DEFAULTS,
+        val areas: List<StorageArea> = StorageAreas.DEFAULTS,
         /** Batches still being made (ferments, cures): not stock yet. */
         val inProgress: List<Row>,
         /** Out of stock: kept so it can be restocked. */
@@ -121,28 +126,59 @@ object Kitchen {
         }
 
         /**
-         * Only the items for which [categoryOf] says [categoryId]; every section is filtered, sections that
-         * empty out simply have no rows, [useSoon] is what is left of it and other people's groups with no
-         * rows left go. A null [categoryId] is no filter.
+         * [byLocation] split by storage area ("Kitchen freezer", "Garage freezer"), in the household's order; areas
+         * without stock are left out. Items whose type has no area at all come last, under that type's default area.
          */
-        fun filtered(categoryId: String?, categoryOf: (Row) -> String = { it.category.id }): View {
-            if (categoryId == null) return this
-            val keep = { r: Row -> categoryOf(r) == categoryId }
-            return copy(
-                useSoon = useSoon.filter(keep),
-                prepped = prepped.filter(keep),
-                others = others.mapNotNull { g -> g.rows.filter(keep).takeIf { it.isNotEmpty() }?.let { g.copy(rows = it) } },
-                byLocation = byLocation.mapValues { (_, rows) -> rows.filter(keep) },
-                inProgress = inProgress.filter(keep),
-                out = out.filter(keep),
-            )
+        val byArea: List<AreaStock> get() {
+            val stock = byLocation.values.flatten().groupBy { StorageAreas.areaOf(areas, it.item) }
+            return (areas + (stock.keys - areas.toSet())).mapNotNull { a -> stock[a]?.let { AreaStock(a, it) } }
         }
+
+        /** Every storage area with how many items are in it (of any kind: stock, prepped meals, batches, things that ran out). */
+        fun areaCounts(): List<AreaEdits.Listing> {
+            val counts = allRows.groupingBy { StorageAreas.areaOf(areas, it.item) }.eachCount()
+            return (areas + (counts.keys - areas.toSet())).map { AreaEdits.Listing(it, counts[it] ?: 0) }
+        }
+
+        /** Only the items for which [categoryOf] says [categoryId]; null is no filter. */
+        fun filtered(categoryId: String?, categoryOf: (Row) -> String = { it.category.id }): View =
+            if (categoryId == null) this else keeping { categoryOf(it) == categoryId }
+
+        /** Only the items in the storage area [areaId]; null is no filter. */
+        fun inArea(areaId: String?): View =
+            if (areaId == null) this else keeping { StorageAreas.areaOf(areas, it.item).id == areaId }
+
+        /**
+         * The items whose name, recipe or note has every word of [query], each once: names that start with it first,
+         * then by name, with things that ran out at the end. Nothing for a blank query.
+         */
+        fun search(query: String): List<Row> {
+            val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.isEmpty()) return emptyList()
+            val phrase = words.joinToString(" ")
+            return allRows.filter { r ->
+                val text = listOfNotNull(r.item.name, r.recipeTitle, r.item.note).joinToString("\n").lowercase()
+                words.all { it in text }
+            }.map { it to (it.recipeTitle ?: it.item.name).lowercase() }
+                .sortedWith(compareBy({ it.first.item.level == StockLevel.OUT }, { !it.second.startsWith(phrase) }, { it.second }))
+                .map { it.first }
+        }
+
+        /**
+         * Only the rows [keep] says yes to: every section is filtered, sections that empty out simply have no
+         * rows, [useSoon] is what is left of it and other people's groups with no rows left go.
+         */
+        private fun keeping(keep: (Row) -> Boolean): View = copy(
+            useSoon = useSoon.filter(keep),
+            prepped = prepped.filter(keep),
+            others = others.mapNotNull { g -> g.rows.filter(keep).takeIf { it.isNotEmpty() }?.let { g.copy(rows = it) } },
+            byLocation = byLocation.mapValues { (_, rows) -> rows.filter(keep) },
+            inProgress = inProgress.filter(keep),
+            out = out.filter(keep),
+        )
 
         /** The name of the area [item] is in. */
         fun areaName(item: InventoryItem): String = AreaEdits.placeName(areas, item)
-
-        /** Whether [type] has more than one area, so naming the type alone doesn't say where. */
-        fun severalAreas(type: StorageLocation): Boolean = areas.count { it.type == type } > 1
 
         val isEmpty: Boolean get() = prepped.isEmpty() && others.isEmpty() && byLocation.values.all { it.isEmpty() } && inProgress.isEmpty() && out.isEmpty()
     }
@@ -187,7 +223,7 @@ object Kitchen {
             prepped = mine.sortedWith(soonest),
             others = others,
             byLocation = StorageLocation.entries.associateWith { loc -> stock.filter { !it.item.isLeftover && it.item.location == loc }.sortedBy { it.item.name.lowercase() } },
-            areas = io.github.wellnoted.batchwise.core.household.StorageAreas.list(household ?: Household()),
+            areas = StorageAreas.list(household ?: Household()),
             inProgress = shown.filter { it.item.inProgress }.sortedBy { it.item.name.lowercase() },
             out = shown.filter { !it.item.inProgress && it.item.level == StockLevel.OUT }.sortedBy { it.item.name.lowercase() },
             categories = CategoryList.list(household ?: Household()).filter { !it.hidden },
@@ -219,7 +255,7 @@ object Kitchen {
         "name" -> "automatic, from its name"
         "food" -> "automatic, from its food"
         "kind" -> "automatic, from the kind of food"
-        else -> "automatic, not recognised"
+        else -> "automatic, not recognized"
     }
 
     /** The change that puts [itemId] in category [categoryId], or back to the automatic one with null. */
@@ -237,29 +273,12 @@ object Kitchen {
         return listOf(Change.UpsertStoreCategory(def, other.takeIf { it >= 0 }), setCategory(itemId, def.id))
     }
 
-    /** Kinds of food used a whole one at a time: these stay counted even when the pack says its weight. */
-    val COUNTED = setOf(
-        ShelfCategory.CANNED, ShelfCategory.EGGS, ShelfCategory.BREAD, ShelfCategory.YOGURT, ShelfCategory.TOFU,
-        ShelfCategory.CURED_MEAT, ShelfCategory.COOKED, ShelfCategory.LEFTOVERS,
-    )
+    /** Kinds of food used a whole one at a time: see [Purchases.COUNTED]. */
+    val COUNTED get() = Purchases.COUNTED
 
-    /**
-     * A purchase of packs with a weight or volume on them, as that weight:
-     * a 24 oz bag of rice goes in as 24 oz, so using 12 oz leaves 12 oz.
-     * Things used whole ([COUNTED]) and cans stay counted. The pack size is
-     * kept, so the item can be switched back to counting packs.
-     */
-    fun byWeight(p: Purchase, catalog: FoodCatalog, matches: Map<String, String> = emptyMap(), food: io.github.wellnoted.batchwise.core.food.Food? = null): Purchase {
-        val size = p.unitSize ?: return p
-        if (size.unit.dimension == Dimension.COUNT || size.amount <= 0) return p
-        val q = p.quantity ?: Quantity(1.0, MeasureUnit.ITEM)
-        if (q.unit.dimension != Dimension.COUNT || q.unit == MeasureUnit.CAN) return p
-        val foodId = p.foodId ?: matches[IngredientMatcher.normalizeName(p.name)]?.takeIf { it != IngredientMatcher.NOT_FOOD }
-        val f = food ?: foodId?.let(catalog::food)
-        val category = ShelfLife.categoryFor(InventoryItem("", p.name, foodId, quantity = q, unitSize = size), f)
-        if (category in COUNTED) return p
-        return p.copy(quantity = Quantity(InventoryItem.roundAmount(q.amount * size.amount), size.unit))
-    }
+    /** See [Purchases.byWeight]. */
+    fun byWeight(p: Purchase, catalog: FoodCatalog, matches: Map<String, String> = emptyMap(), food: io.github.wellnoted.batchwise.core.food.Food? = null): Purchase =
+        Purchases.byWeight(p, catalog, matches, food)
 
     /** Whether [item] can switch between counting packs and tracking weight: it knows its pack size. */
     fun canSwitch(item: InventoryItem): Boolean {

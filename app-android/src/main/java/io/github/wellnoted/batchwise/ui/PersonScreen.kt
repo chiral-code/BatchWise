@@ -1,5 +1,7 @@
 package io.github.wellnoted.batchwise.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -38,7 +43,9 @@ import io.github.wellnoted.batchwise.core.people.Person
 import io.github.wellnoted.batchwise.core.people.PersonKind
 import io.github.wellnoted.batchwise.core.planning.DayTemplate
 import io.github.wellnoted.batchwise.core.state.Change
+import io.github.wellnoted.batchwise.core.state.PeopleChanges
 import io.github.wellnoted.batchwise.data.PlanView
+import io.github.wellnoted.batchwise.data.ThisPhone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,8 +69,51 @@ fun PersonScreen(personId: String?, onBack: () -> Unit, title: String? = null, e
             PersonEditor(personId, onSaved = { onBack() })
             if (personId != null) TravelSection(personId)
             extras()
+            if (personId != null) RemovePersonSection(personId, onRemoved = onBack)
         }
     }
+}
+
+/** Takes someone out of the household, after asking. */
+@Composable
+private fun RemovePersonSection(personId: String, onRemoved: () -> Unit) {
+    val c = appContainer()
+    val scope = rememberCoroutineScope()
+    val loaded by rememberQuery(personId) { (store.household() ?: Household()) to (ThisPhone.personId(store) == personId) }
+    val (h, mine) = loaded ?: return
+    val name = h.person(personId)?.name ?: return
+    val whyNot = PeopleChanges.whyNot(h, personId)
+    var asking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        OutlinedButton(
+            onClick = { asking = true }, enabled = whyNot == null, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        ) { Text("Remove from household") }
+        (error ?: whyNot)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+    if (asking) AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text("Remove $name?") },
+        text = {
+            Text(
+                "$name comes off the household and off meals from today on. Meals planned only for them are removed. What they already ate stays in the record." +
+                    (if (mine) "\n\nThis phone is set to $name, so it will belong to no one until you pick someone else." else ""),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                asking = false
+                scope.launch {
+                    withContext(Dispatchers.IO) { runCatching { c.store.removePerson(personId, Dates.today().toString()) } }
+                        .onSuccess { UndoBus.offer("Removed $name", it); onRemoved() }
+                        .onFailure { error = it.message ?: "Couldn't remove $name" }
+                }
+            }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+    )
 }
 
 /** The parts of a person's settings, so the setup wizard can show them a few at a time. */
@@ -108,7 +158,7 @@ fun PersonEditor(
           if (PersonSection.WHO in sections) {
             Avatar(avatar, 72)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                PlanView.AVATAR_CHOICES.forEach { e -> Avatar(e, if (e == avatar) 44 else 36, Modifier.clickable { avatar = e }) }
+                PlanView.AVATAR_CHOICES.forEach { e -> Avatar(e, if (e == avatar) 44 else 36, Modifier.selectable(e == avatar, role = Role.RadioButton) { avatar = e }, says = e) }
             }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
           }
@@ -154,28 +204,43 @@ fun PersonEditor(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
 
+            // Two people with one name can't be told apart in a plan or a portion list: a new person with a name someone has is checked first.
+            var sameName by remember { mutableStateOf<Person?>(null) }
+            val doSave: () -> Unit = {
+                scope.launch {
+                    val id = existing?.id ?: newId(name.trim(), h)
+                    withContext(Dispatchers.IO) {
+                        val person = (existing ?: Person(id, name.trim(), kind, kcalOverride = kcal.toDouble(), tripId = tripId))
+                            .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal,
+                                // Saved on the person so every device shows it. Left alone when it wasn't changed, so a default stays a default.
+                                avatar = if (existing != null && avatar == shownAvatar) existing.avatar else avatar)
+                        val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
+                        val changes = listOfNotNull(
+                            Change.UpsertPerson(person).takeIf { person != existing },
+                            Change.SetSchedule(id, schedule).takeIf { schedule != (h.schedules[id] ?: Schedule()) },
+                        )
+                        c.store.commit(if (existing == null) (if (tripId != null) "Add ${person.name} to the trip" else "Add ${person.name}") else "Edit ${person.name}", changes)
+                    }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
+                    onSaved(id)
+                }
+            }
             Button(
                 enabled = name.isNotBlank() && (kcal.toDoubleOrNull() ?: 0.0) > 0,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    scope.launch {
-                        val id = existing?.id ?: newId(name.trim(), h)
-                        withContext(Dispatchers.IO) {
-                            val person = (existing ?: Person(id, name.trim(), kind, kcalOverride = kcal.toDouble(), tripId = tripId))
-                                .copy(name = name.trim(), kcalOverride = kcal.toDouble(), macroProfile = profile, restrictions = restrictions.toList(), body = body, goal = goal,
-                                    // Saved on the person so every device shows it. Left alone when it wasn't changed, so a default stays a default.
-                                    avatar = if (existing != null && avatar == shownAvatar) existing.avatar else avatar)
-                            val schedule = (h.schedules[id] ?: Schedule()).copy(defaultTemplateId = template)
-                            val changes = listOfNotNull(
-                                Change.UpsertPerson(person).takeIf { person != existing },
-                                Change.SetSchedule(id, schedule).takeIf { schedule != (h.schedules[id] ?: Schedule()) },
-                            )
-                            c.store.commit(if (existing == null) (if (tripId != null) "Add ${person.name} to the trip" else "Add ${person.name}") else "Edit ${person.name}", changes)
-                        }?.let { UndoBus.offer("Saved ${name.trim()}", it) }
-                        onSaved(id)
-                    }
+                    val clash = if (existing == null) h.personNamed(name) else null
+                    if (clash != null) sameName = clash else doSave()
                 },
             ) { Text(saveLabel) }
+            sameName?.let { other ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { sameName = null },
+                    title = { Text("There's already a ${other.name}") },
+                    text = { Text("${other.name} (${other.kind.name.lowercase()}) is already in the household. Add this as someone else with the same name, or give them a name that tells them apart (like \"${name.trim()} B\").") },
+                    confirmButton = { androidx.compose.material3.TextButton({ sameName = null; doSave() }) { Text("Add as someone else") } },
+                    dismissButton = { androidx.compose.material3.TextButton({ sameName = null }) { Text("Change the name") } },
+                )
+            }
         }
     }
 }

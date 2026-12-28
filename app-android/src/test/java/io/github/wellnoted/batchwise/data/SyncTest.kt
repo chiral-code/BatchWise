@@ -97,14 +97,46 @@ class SyncTest {
     }
 
     @Test
+    fun aSkippedBatchAboutSomeoneNewIsTakenBackToo() = runBlocking {
+        val (a, syncA) = phone("phone-a")
+        a.commit("Set up", listOf(Change.UpsertRecipe(bowl)))
+        syncA.sync()
+        val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
+        syncB.sync()
+        // The person and what's logged for them go up in one push. The second part clashes with phone B's later meal.
+        a.commit("Add Kim", listOf(Change.UpsertPerson(Person("kim", "Kim", kcalOverride = 2000.0))))
+        a.commit("Dinner", listOf(Change.UpsertPlanEntry(dinner("2026-10-19")), Change.AddWater("kim", "2026-10-19", 250.0)))
+        b.commit("Dinner out", listOf(Change.UpsertPlanEntry(dinner("2026-10-19").copy(note = "at Mom's"))))
+        syncB.sync()
+        assertTrue("wasn't applied" in syncA.sync().conflicts.single())
+        assertEquals(listOf("kim"), service.snapshot.data.household.people.map { it.id })
+        assertEquals(emptyList(), service.snapshot.data.water.flatMap { it.addsMl })
+        assertEquals(emptyList(), a.water("2026-10-19", "2026-10-19").flatMap { it.addsMl })
+    }
+
+    @Test
+    fun myOwnSyncedEditCanStillBeUndone() = runBlocking {
+        val (a, syncA) = phone("phone-a")
+        a.commit("Set up", listOf(Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        syncA.sync()
+        // Its event comes back as a whole record, not as what was sent, so the phone applies it. That isn't someone else's change.
+        val drank = a.commit("Water", listOf(Change.AddWater("ande", "2026-10-19", 250.0)))!!
+        syncA.sync()
+        a.undo(drank)
+        syncA.sync()
+        assertEquals(emptyList(), a.water("2026-10-19", "2026-10-19").flatMap { it.addsMl })
+        assertEquals(emptyList(), service.snapshot.data.water.flatMap { it.addsMl })
+    }
+
+    @Test
     fun aSkippedBatchIsTakenBackWhole() = runBlocking {
         val (a, syncA) = phone("phone-a")
         a.commit("Set up", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0)), Change.UpsertRecipe(bowl)))
         syncA.sync()
         val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
         syncB.sync()
-        // Phone A plans two days offline. Later, but synced first, phone B plans one of them differently.
-        a.commit("Plan two days", listOf(Change.UpsertPlanEntry(dinner("2026-10-20")), Change.UpsertPlanEntry(dinner("2026-10-21"))))
+        // Phone A plans two days offline, as part of one act that can't be split. Later, but synced first, phone B plans one of them differently.
+        a.commit("Plan two days", listOf(Change.SetDislikes(listOf("olives")), Change.UpsertPlanEntry(dinner("2026-10-20")), Change.UpsertPlanEntry(dinner("2026-10-21"))))
         val other = dinner("2026-10-20").copy(note = "at Mom's")
         b.commit("Dinner out", listOf(Change.UpsertPlanEntry(other)))
         syncB.sync()
@@ -113,6 +145,7 @@ class SyncTest {
         // Not only the day that clashed: phone A shows what the server and phone B have.
         assertEquals(listOf(other), service.snapshot.data.plan)
         assertEquals(listOf(other), a.planEntries("2026-10-01", "2026-10-31"))
+        assertEquals(emptyList(), a.household()!!.dislikes)
         syncB.sync()
         assertEquals(listOf(other), b.planEntries("2026-10-01", "2026-10-31"))
     }
@@ -218,6 +251,36 @@ class SyncTest {
         service.undo(Principal.admin("phone-b", "phone"), last.id)
         syncA.sync()
         assertTrue(a.planEntries("2026-10-21", "2026-10-21").isEmpty())
+    }
+
+    @Test
+    fun oneClashKeepsTheRestOfThePlanOnBothPhones() = runBlocking {
+        val (a, syncA) = phone("phone-a")
+        a.commit("Set up household", listOf(Change.UpsertPerson(Person("thomas", "Thomas", kcalOverride = 2200.0)), Change.UpsertPerson(Person("ande", "Ande", kcalOverride = 1200.0))))
+        a.commit("Import", listOf(Change.UpsertRecipe(bowl), Change.UpsertRecipe(bowl.copy(id = "r-2", title = "Other Bowl"))))
+        syncA.sync()
+        val (b, syncB) = phone("phone-b", "2026-10-19T13:00:00Z")
+        syncB.sync()
+        a.commit("Create plan", (1..14).map { Change.UpsertPlanEntry(dinner("2026-11-%02d".format(it))) })
+        b.commit("Plan dinner", listOf(Change.UpsertPlanEntry(dinner("2026-11-03", "r-2"))))
+        syncB.sync()
+        val report = syncA.sync()
+        assertTrue(report.conflicts.single().contains("except for 1 thing"), report.conflicts.toString())
+        syncB.sync()
+        val server = service.snapshot.data.plan.sortedBy { it.date }
+        assertEquals(14, server.size)
+        assertEquals("r-2", (server[2].source as MealSource.FromRecipe).recipeId)
+        assertEquals(server, a.planEntries("2026-11-01", "2026-11-14").sortedBy { it.date })
+        assertEquals(server, b.planEntries("2026-11-01", "2026-11-14").sortedBy { it.date })
+    }
+
+    @Test
+    fun syncsThatOverlapSendAnEditOnce() = runBlocking {
+        val (a, _) = phone("phone-a")
+        a.commit("Import", listOf(Change.UpsertRecipe(bowl)))
+        val clients = List(4) { SyncClient(a, HttpTransport("http://127.0.0.1:$port", token), "phone-a") }
+        clients.map { c -> kotlin.concurrent.thread { c.sync() } }.forEach { it.join() }
+        assertEquals(listOf("Import"), service.store.auditIndex.map { it.summary })
     }
 }
 

@@ -98,7 +98,7 @@ class XlsxFileTest {
         assertTrue("Thomas, \"T\" <&>" in strings, "markup characters survive the round trip")
         assertTrue(strings.any { it.startsWith("Line one\nline two, with a \"quote\" and a tab\t and ") && "\u0001" !in it }, "control characters are dropped, line breaks kept")
         val styles = xml(p.getValue("xl/styles.xml"))
-        assertTrue(styles.all("numFmt").any { it.getAttribute("formatCode") == "ddd d mmm" }, "dates show as Mon 2 Nov")
+        assertTrue(styles.all("numFmt").any { it.getAttribute("formatCode") == "ddd, mmm d" }, "dates show as Mon, Nov 2")
         val xfCount = styles.all("cellXfs").single().getAttribute("count").toInt()
         val meals = xml(p.getValue("xl/worksheets/sheet1.xml"))
         meals.all("c").forEach { assertTrue(it.getAttribute("s").toInt() < xfCount, "a style that exists") }
